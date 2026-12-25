@@ -46,7 +46,7 @@ class TestBuildPages(unittest.TestCase):
             self.assertIn("./manifest.json", html)
 
             sw = (out_dir / "sw.js").read_text(encoding="utf-8")
-            self.assertIn("hktg-shell-v4", sw)
+            self.assertIn("hktg-shell-v5", sw)
             self.assertIn("./js/icons.js", sw)
             self.assertIn('url.pathname.includes("/static-data/")', sw)
             self.assertNotIn('fetch(event.request, { cache: "no-store" })', sw)

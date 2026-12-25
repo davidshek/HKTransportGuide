@@ -317,6 +317,7 @@ def compute_cascading_journeys(
                     if len(catchable) >= 2
                     else None
                 )
+                backup_eta_iso = catchable[1][0].isoformat() if len(catchable) >= 2 else None
                 transfer_results.append(
                     {
                         "from_leg_index": k - 1,
@@ -327,6 +328,7 @@ def compute_cascading_journeys(
                         "caught_eta_iso": caught_dt.isoformat(),
                         "wait_min": wait_min,
                         "backup_wait_min": backup_wait_min,
+                        "backup_eta_iso": backup_eta_iso,
                         "missed_by_min": missed_by_min,
                         "status": status,
                         "estimated": False,
@@ -378,6 +380,7 @@ def compute_cascading_journeys(
                         "caught_eta_iso": None,
                         "wait_min": None,
                         "backup_wait_min": None,
+                        "backup_eta_iso": None,
                         "missed_by_min": missed_by_min,
                         "status": "after_last_bus",
                         "estimated": False,
@@ -425,6 +428,7 @@ def compute_cascading_journeys(
                         "caught_eta_iso": projected_dt.isoformat(),
                         "wait_min": wait_min,
                         "backup_wait_min": wait_min + used_hw,
+                        "backup_eta_iso": (projected_dt + timedelta(minutes=used_hw)).isoformat(),
                         "missed_by_min": missed_by_min,
                         "status": "estimated",
                         "estimated": True,
@@ -469,6 +473,7 @@ def compute_cascading_journeys(
                         "caught_eta_iso": None,
                         "wait_min": None,
                         "backup_wait_min": None,
+                        "backup_eta_iso": None,
                         "missed_by_min": missed_by_min,
                         "status": "no_eta",
                         "estimated": False,

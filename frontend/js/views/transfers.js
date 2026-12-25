@@ -700,11 +700,15 @@ function renderEvaluationSection(container) {
   const optionPills = journeys
     .map((item, i) => {
       const prefix = item.has_estimated ? "~" : "";
+      const optIso = tr.mode === "on_board" ? item.legs?.[0]?.alight_eta_iso : item.legs?.[0]?.board_eta_iso;
+      const optClock = optIso ? ` ${formatClock(optIso)}` : "";
       const waitTag =
-        item.total_transfer_wait_min !== null ? ` · 等 ${prefix}${item.total_transfer_wait_min}${t("min_short")}` : "";
+        item.total_transfer_wait_min !== null
+          ? ` · ${t("wait_short")} ${prefix}${item.total_transfer_wait_min}${t("min_short")}`
+          : "";
       return `
-        <button type="button" class="chip ${i === optIdx ? "active" : ""}" data-opt-idx="${i}">
-          ${esc(t("option_n", { n: i + 1 }))}${esc(waitTag)}
+        <button type="button" class="chip mono ${i === optIdx ? "active" : ""}" data-opt-idx="${i}">
+          ${esc(t("option_short_n", { n: i + 1 }))}${esc(optClock)}${esc(waitTag)}
         </button>
       `;
     })
@@ -718,32 +722,52 @@ function renderEvaluationSection(container) {
     const boardName = pickLang(lp.board_stop_name_tc, lp.board_stop_name_en);
     const alightName = pickLang(lp.alight_stop_name_tc, lp.alight_stop_name_en);
 
-    const estPrefix = jl.estimated ? "約 " : "";
-    const timeLineText =
-      i === 0 && tr.mode === "on_board"
-        ? `預計 ${jl.alight_in_min} ${t("min")} 後到達落車站 (${formatClock(jl.alight_eta_iso)})`
-        : jl.board_eta_iso
-        ? `${estPrefix}${jl.board_in_min <= 0 ? t("arriving") : `${jl.board_in_min} ${t("min")} 後開出`} (${formatClock(jl.board_eta_iso)})${
-            jl.platform ? ` · ${t("platform")} ${jl.platform}` : ""
-          }${jl.estimated ? ` · ${t("status_estimated")}` : ""}`
-        : t("no_eta");
+    let clockRowHtml = `<div class="tl-clock-row"><span class="muted small">${esc(t("no_eta"))}</span></div>`;
+    if (i === 0 && tr.mode === "on_board" && jl.alight_eta_iso) {
+      const inMinText = jl.alight_in_min <= 0 ? t("arriving") : `${jl.alight_in_min} ${t("min")}`;
+      clockRowHtml = `
+        <div class="tl-clock-row">
+          <span class="tl-clock-pill mono">${icon("clock", 12)} ${esc(t("alight_arr_clock"))} ${esc(formatClock(jl.alight_eta_iso))}</span>
+          <span class="small mono muted">(${esc(inMinText)})</span>
+        </div>
+      `;
+    } else if (jl.board_eta_iso) {
+      const inMinText =
+        jl.board_in_min <= 0
+          ? t("arriving")
+          : `${jl.estimated ? t("approx_prefix") : ""}${jl.board_in_min} ${t("min")}`;
+      const extraMeta = [
+        jl.platform ? `${t("platform")} ${jl.platform}` : "",
+        jl.estimated ? t("status_estimated") : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      clockRowHtml = `
+        <div class="tl-clock-row">
+          <span class="tl-clock-pill mono">${icon("clock", 12)} ${esc(t("arr_clock"))} ${jl.estimated ? "~" : ""}${esc(formatClock(jl.board_eta_iso))}</span>
+          <span class="small mono muted">(${esc(inMinText)})${extraMeta ? ` · ${esc(extraMeta)}` : ""}</span>
+        </div>
+      `;
+    }
 
     timelineHtml += `
       <div class="tl-item">
         <span class="tl-dot" style="background:${lp.color || "var(--accent)"}"></span>
-        <div class="row mb-8" style="margin-bottom:4px">
+        <div class="row mb-8" style="margin-bottom:4px;align-items:flex-start">
           ${renderOpBadge(lp.operator)}
           ${renderRouteBadge(lp.operator, lp.route_code, lp.color)}
-          <div>
+          <div style="min-width:0;flex:1">
             <div class="fw-700">${esc(t("to_dest"))} ${esc(dest)}</div>
-            <div class="small mono" style="color:var(--accent);font-weight:600">${esc(timeLineText)}</div>
+            ${clockRowHtml}
           </div>
         </div>
         ${
           i === 0 && tr.mode === "on_board"
             ? `<div class="muted small">落車站：${esc(alightName)}</div>`
             : `<div class="muted small">上車站：${esc(boardName)}${
-                alightName ? ` → 落車站：${esc(alightName)} (約 ${lp.ride_min}${t("min_short")} · ${formatClock(jl.alight_eta_iso)})` : ""
+                alightName
+                  ? ` → 落車站：${esc(alightName)} · ${esc(t("est_ride"))} ${lp.ride_min}${esc(t("min_short"))}（${esc(t("arrive_short"))} ${esc(formatClock(jl.alight_eta_iso))}）`
+                  : ""
               }</div>`
         }
       </div>
@@ -754,8 +778,25 @@ function renderEvaluationSection(container) {
       const stLabel = t(`status_${segTr.status}`);
       const waitHeadline =
         segTr.wait_min !== null
-          ? `${segTr.estimated ? "約 " : ""}${t("wait_transfer")} ${segTr.wait_min} ${t("min")}`
+          ? `${segTr.estimated ? t("approx_prefix") : ""}${t("wait_transfer")} ${segTr.wait_min} ${t("min")}`
           : stLabel;
+
+      const prevAlightIso = j.legs[i]?.alight_eta_iso;
+      const walkClockText = t("walk_to_clock", {
+        m: segTr.walk_min,
+        unit: t("min_short"),
+        dist: segTr.walk_distance_m ?? "-",
+        clock: formatClock(segTr.ready_iso),
+      });
+      const caughtText = segTr.caught_eta_iso
+        ? ` → ${segTr.estimated ? t("est_bus_short") : t("caught_bus_short")} ${formatClock(segTr.caught_eta_iso)}`
+        : "";
+      const backupText =
+        segTr.backup_wait_min !== null && segTr.backup_wait_min !== undefined
+          ? segTr.backup_eta_iso
+            ? t("backup_hint_clock", { t: formatClock(segTr.backup_eta_iso), m: segTr.backup_wait_min })
+            : t("backup_hint", { m: segTr.backup_wait_min })
+          : "";
 
       let extraNote = "";
       if (segTr.status === "estimated") {
@@ -784,9 +825,7 @@ function renderEvaluationSection(container) {
           </div>
           <div class="small mono row" style="margin-top:4px;gap:5px;flex-wrap:wrap">
             ${icon("walk", 13)}
-            <span>${esc(t("walk_dist"))} ${segTr.walk_min}${esc(t("min_short"))} (${segTr.walk_distance_m ?? "-"}m) · 抵達下站 ${formatClock(
-        segTr.ready_iso
-      )}${segTr.caught_eta_iso ? ` → ${segTr.estimated ? "推算班次" : "接駁班次"} ${formatClock(segTr.caught_eta_iso)}` : ""}</span>
+            <span>${prevAlightIso ? `${esc(t("arrive_transfer_short"))} ${esc(formatClock(prevAlightIso))} · ` : ""}${esc(walkClockText)}${esc(caughtText)}</span>
           </div>
           ${extraNote}
           ${
@@ -795,8 +834,8 @@ function renderEvaluationSection(container) {
               : ""
           }
           ${
-            segTr.backup_wait_min !== null && segTr.backup_wait_min !== undefined
-              ? `<div class="small" style="margin-top:2px;opacity:0.85">${esc(t("backup_hint", { m: segTr.backup_wait_min }))}</div>`
+            backupText
+              ? `<div class="small mono" style="margin-top:2px;opacity:0.88">${esc(backupText)}</div>`
               : ""
           }
         </div>
@@ -805,20 +844,32 @@ function renderEvaluationSection(container) {
   }
 
   const defaultTitle = payload.legs.map((l) => l.route_code).join(" → ");
+  const firstIso = tr.mode === "on_board" ? j.legs?.[0]?.alight_eta_iso : j.legs?.[0]?.board_eta_iso;
+  const lastLeg = j.legs?.[j.legs.length - 1];
+  const lastIso = lastLeg?.board_eta_iso;
+  const startLabel = tr.mode === "on_board" ? t("arrive_transfer_short") : t("first_leg_short");
+  const summaryClockLine = firstIso
+    ? lastIso
+      ? `${startLabel} ${formatClock(firstIso)} → ${t("last_leg_board_short")} ${lastLeg.estimated ? "~" : ""}${formatClock(lastIso)}`
+      : `${startLabel} ${formatClock(firstIso)} → ${t("status_no_eta")}`
+    : "";
 
   resWrap.innerHTML = `
     <div class="card">
-      <div class="row-between mb-8" style="flex-wrap:wrap;gap:6px">
-        <div class="fw-700 row">
-          ${icon("clock", 15)}
-          <span>${esc(t("total_wait"))}：</span>
-          <span class="mono" style="color:var(--accent)">
-            ${
-              j.total_transfer_wait_min !== null
-                ? `${j.has_estimated ? "約 " : ""}${j.total_transfer_wait_min} ${t("min")}`
-                : t("no_eta")
-            }
-          </span>
+      <div class="row-between mb-8" style="flex-wrap:wrap;gap:8px;align-items:flex-start">
+        <div class="tl-summary-block">
+          <div class="fw-700 row">
+            ${icon("clock", 15)}
+            <span>${esc(t("total_wait"))}：</span>
+            <span class="mono" style="color:var(--accent)">
+              ${
+                j.total_transfer_wait_min !== null
+                  ? `${j.has_estimated ? t("approx_prefix") : ""}${j.total_transfer_wait_min} ${t("min")}`
+                  : t("no_eta")
+              }
+            </span>
+          </div>
+          ${summaryClockLine ? `<div class="tl-summary-sub mono">${esc(summaryClockLine)}</div>` : ""}
         </div>
         <button type="button" class="btn btn-primary btn-sm" id="btn-save-transfer">${icon("star", 14)} ${esc(t("save_transfer"))}</button>
       </div>

@@ -1322,6 +1322,7 @@ export const staticApi = {
           totalWait += waitMin;
           const status = waitMin <= 1 ? "tight" : waitMin <= 6 ? "smooth" : "wait";
           const backupWait = catchable.length >= 2 ? Math.max(0, Math.round((catchable[1].ms - readyMs) / 60000)) : null;
+          const backupIso = catchable.length >= 2 ? new Date(catchable[1].ms).toISOString() : null;
 
           transferResults.push({
             from_leg_index: k - 1,
@@ -1332,6 +1333,7 @@ export const staticApi = {
             caught_eta_iso: new Date(caught.ms).toISOString(),
             wait_min: waitMin,
             backup_wait_min: backupWait,
+            backup_eta_iso: backupIso,
             missed_by_min: missedBy,
             status,
             estimated: false,
@@ -1380,6 +1382,7 @@ export const staticApi = {
             caught_eta_iso: null,
             wait_min: null,
             backup_wait_min: null,
+            backup_eta_iso: null,
             missed_by_min: missedBy,
             status: "after_last_bus",
             estimated: false,
@@ -1445,6 +1448,7 @@ export const staticApi = {
             caught_eta_iso: new Date(projMs).toISOString(),
             wait_min: waitMin,
             backup_wait_min: waitMin + usedHw,
+            backup_eta_iso: new Date(projMs + usedHw * 60000).toISOString(),
             missed_by_min: missedBy,
             status: "estimated",
             estimated: true,
@@ -1481,6 +1485,7 @@ export const staticApi = {
             caught_eta_iso: null,
             wait_min: null,
             backup_wait_min: null,
+            backup_eta_iso: null,
             missed_by_min: missedBy,
             status: "no_eta",
             estimated: false,

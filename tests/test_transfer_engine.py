@@ -115,13 +115,18 @@ class TestTransferEngine(unittest.TestCase):
         res = compute_cascading_journeys(legs, transfers, leg_etas, mode="before_boarding", ref_now=REF_NOW)
         j0 = res["journeys"][0]
         self.assertTrue(j0["all_connected"])
-        # Leg 1 (+3) + 6m ride + 2m walk = +11m -> misses +10m by 1m, catches +15m (wait 4m)
+        # Leg 1 (+3) + 6m ride + 2m walk = +11m -> misses +10m by 1m, catches +15m (wait 4m), backup +22m
         self.assertEqual(j0["transfers"][0]["wait_min"], 4)
         self.assertEqual(j0["transfers"][0]["missed_by_min"], 1)
         self.assertEqual(j0["transfers"][0]["status"], "smooth")
-        # Leg 2 (+15) + 30m ride + 3m walk = +48m -> catches +50m (wait 2m)
+        self.assertEqual(j0["transfers"][0]["backup_eta_iso"], (REF_NOW + timedelta(minutes=22)).isoformat())
+        self.assertEqual(j0["legs"][0]["board_eta_iso"], (REF_NOW + timedelta(minutes=3)).isoformat())
+        self.assertEqual(j0["legs"][0]["alight_eta_iso"], (REF_NOW + timedelta(minutes=9)).isoformat())
+        # Leg 2 (+15) + 30m ride + 3m walk = +48m -> catches +50m (wait 2m), backup +60m
         self.assertEqual(j0["transfers"][1]["wait_min"], 2)
         self.assertEqual(j0["transfers"][1]["status"], "smooth")
+        self.assertEqual(j0["transfers"][1]["backup_eta_iso"], (REF_NOW + timedelta(minutes=60)).isoformat())
+        self.assertEqual(j0["legs"][2]["board_eta_iso"], (REF_NOW + timedelta(minutes=50)).isoformat())
         self.assertEqual(j0["total_transfer_wait_min"], 6)
 
     def test_on_board_mode_uses_live_alighting_eta(self):
@@ -141,6 +146,7 @@ class TestTransferEngine(unittest.TestCase):
         self.assertEqual(j0["transfers"][0]["wait_min"], 1)
         self.assertEqual(j0["transfers"][0]["status"], "tight")
         self.assertEqual(j0["transfers"][0]["backup_wait_min"], 8)
+        self.assertEqual(j0["transfers"][0]["backup_eta_iso"], (REF_NOW + timedelta(minutes=14)).isoformat())
 
     def test_live_headway_projection_beyond_official_eta_window(self):
         # Simulates 33B -> 98 where rider arrives at +83m while 98 only reports +12m, +32m, +52m (20m headway)
@@ -165,8 +171,9 @@ class TestTransferEngine(unittest.TestCase):
         self.assertEqual(tr0["status"], "estimated")
         self.assertEqual(tr0["estimate_source"], "live_headway")
         self.assertEqual(tr0["headway_min"], 20)
-        # Projected departures after +52m: +72m, +92m -> catches +92m, wait = 92 - 83 = 9m
+        # Projected departures after +52m: +72m, +92m -> catches +92m, wait = 92 - 83 = 9m, backup +112m
         self.assertEqual(tr0["wait_min"], 9)
+        self.assertEqual(tr0["backup_eta_iso"], (REF_NOW + timedelta(minutes=112)).isoformat())
 
     def test_after_last_bus_warning_from_official_timetable(self):
         late_now = datetime(2026, 12, 25, 23, 30, 0, tzinfo=HK_TZ)

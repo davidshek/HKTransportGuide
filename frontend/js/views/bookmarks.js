@@ -314,26 +314,62 @@ async function renderGroupBookmarks(container, group, forceRefresh) {
 
       let summaryHtml = `<div class="muted">${esc(t("no_eta"))}</div>`;
       if (j0) {
-        summaryHtml = (j0.transfers || [])
+        const bmMode = p.mode || "before_boarding";
+        const firstIso = bmMode === "on_board" ? j0.legs?.[0]?.alight_eta_iso : j0.legs?.[0]?.board_eta_iso;
+        const lastLeg = j0.legs?.[j0.legs.length - 1];
+        const lastIso = lastLeg?.board_eta_iso;
+        const startLabel = bmMode === "on_board" ? t("arrive_transfer_short") : t("first_leg_short");
+        const clockRange = firstIso
+          ? lastIso
+            ? `${startLabel} ${formatClock(firstIso)} → ${t("last_leg_board_short")} ${lastLeg.estimated ? "~" : ""}${formatClock(lastIso)}`
+            : `${startLabel} ${formatClock(firstIso)} → ${t("status_no_eta")}`
+          : "";
+        const totalWaitText =
+          j0.total_transfer_wait_min !== null
+            ? `${j0.has_estimated ? t("approx_prefix") : ""}${j0.total_transfer_wait_min} ${t("min")}`
+            : t("no_eta");
+
+        const headerStrip = `
+          <div class="bm-transfer-summary">
+            <div class="row-between small">
+              <span class="fw-700 row" style="gap:5px">${icon("clock", 13)} <span>${esc(t("total_wait"))}</span></span>
+              <span class="fw-700 mono" style="color:var(--accent)">${esc(totalWaitText)}</span>
+            </div>
+            ${clockRange ? `<div class="tl-summary-sub mono">${esc(clockRange)}</div>` : ""}
+          </div>
+        `;
+
+        const segHtml = (j0.transfers || [])
           .map((tr, i) => {
             const stText = t(`status_${tr.status}`);
             const waitText =
               tr.wait_min !== null
-                ? `${tr.estimated ? "約 " : ""}${t("wait_transfer")} ${tr.wait_min} ${t("min")}`
+                ? `${tr.estimated ? t("approx_prefix") : ""}${t("wait_transfer")} ${tr.wait_min} ${t("min")}`
                 : stText;
+            const prevAlightIso = j0.legs?.[i]?.alight_eta_iso;
+            const walkCompact = t("walk_to_clock_compact", {
+              m: tr.walk_min,
+              unit: t("min_short"),
+              clock: formatClock(tr.ready_iso),
+            });
+            const caughtPart = tr.caught_eta_iso
+              ? ` → ${tr.estimated ? t("est_bus_short") : t("caught_bus_short")} ${formatClock(tr.caught_eta_iso)}`
+              : "";
             return `
               <div class="tl-wait-box ${esc(tr.status)}" style="margin:6px 0;padding:8px 10px">
                 <div class="row-between">
                   <span class="fw-700 small">${esc(t("leg_n", { n: i + 1 }))} → ${esc(t("leg_n", { n: i + 2 }))}</span>
                   <span class="fw-700">${esc(waitText)} · ${esc(stText)}</span>
                 </div>
-                <div class="small mono" style="opacity:0.9">
-                  ${formatClock(tr.ready_iso)} → ${formatClock(tr.caught_eta_iso)} (${esc(t("walk_dist"))} ${tr.walk_min}${esc(t("min_short"))})
+                <div class="small mono" style="opacity:0.9;margin-top:2px">
+                  ${prevAlightIso ? `${esc(t("arrive_transfer_short"))} ${esc(formatClock(prevAlightIso))} · ` : ""}${esc(walkCompact)}${esc(caughtPart)}
                 </div>
               </div>
             `;
           })
           .join("");
+
+        summaryHtml = `${headerStrip}${segHtml}`;
       }
 
       return `

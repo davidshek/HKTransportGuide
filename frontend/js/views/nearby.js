@@ -1,0 +1,383 @@
+import { api } from "../api.js";
+import { opLabel, pickLang, t } from "../i18n.js";
+import { PRESET_LOCATIONS, savePref, state } from "../state.js";
+import {
+  esc,
+  formatEtaPrimary,
+  openBookmarkPicker,
+  openRouteDetailModal,
+  renderOpBadge,
+  renderRouteBadge,
+  routeColor,
+  showToast,
+} from "../ui.js";
+
+const ALL_OPS = ["KMB", "CTB", "MTR", "GMB", "LRT", "MTR_BUS"];
+let leafletPromise = null;
+let mapInstance = null;
+let mapMarkers = [];
+
+function ensureLeaflet() {
+  if (window.L) return Promise.resolve(window.L);
+  if (leafletPromise) return leafletPromise;
+  leafletPromise = new Promise((resolve, reject) => {
+    const css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
+    document.head.appendChild(css);
+
+    const script = document.createElement("script");
+    script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+    script.onload = () => resolve(window.L);
+    script.onerror = reject;
+    document.head.appendChild(script);
+  });
+  return leafletPromise;
+}
+
+export async function renderNearby(container, { forceRefresh = false } = {}) {
+  const loc = state.location;
+  const locName = pickLang(loc.name_tc, loc.name_en);
+
+  container.innerHTML = `
+    <div class="card">
+      <div class="row-between mb-8">
+        <div>
+          <div class="fw-700">📍 ${esc(locName)}</div>
+          <div class="muted mono">${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}</div>
+        </div>
+        <div class="row">
+          <button type="button" class="btn btn-sm" id="btn-gps">🎯 ${esc(t("use_gps"))}</button>
+          <button type="button" class="btn btn-sm ${state.showMap ? "btn-primary" : ""}" id="btn-toggle-map">
+            🗺️ ${esc(state.showMap ? t("map_hide") : t("map_show"))}
+          </button>
+        </div>
+      </div>
+
+      <div class="row mb-8">
+        <input id="nearby-place-input" class="input" placeholder="${esc(t("place_placeholder"))}" />
+        <button type="button" class="btn btn-sm" id="btn-place-go">🔍</button>
+      </div>
+      <div id="nearby-place-results"></div>
+
+      <div class="chip-row" id="preset-loc-row">
+        ${PRESET_LOCATIONS.map(
+          (p, i) => `
+          <button type="button" class="chip ${Math.abs(p.lat - loc.lat) < 0.001 && Math.abs(p.lng - loc.lng) < 0.001 ? "active" : ""}" data-preset-idx="${i}">
+            ${esc(pickLang(p.name_tc, p.name_en))}
+          </button>`
+        ).join("")}
+      </div>
+
+      <div class="row-between" style="flex-wrap:wrap;gap:6px">
+        <div class="chip-row" style="margin:0;padding:0">
+          <button type="button" class="chip ${state.nearbyOperators.length === 0 ? "active" : ""}" data-op="ALL">${esc(t("all_ops"))}</button>
+          ${ALL_OPS.map(
+            (op) => `
+            <button type="button" class="chip ${state.nearbyOperators.includes(op) ? "active" : ""}" data-op="${op}">
+              ${esc(opLabel(op))}
+            </button>`
+          ).join("")}
+        </div>
+        <div class="row">
+          ${[300, 500, 800]
+            .map(
+              (r) => `<button type="button" class="btn btn-sm ${state.radius === r ? "btn-primary" : ""}" data-radius="${r}">${r}m</button>`
+            )
+            .join("")}
+        </div>
+      </div>
+    </div>
+
+    ${state.showMap ? `<div id="nearby-mini-map" class="mini-map-wrap"></div>` : ""}
+    <div id="nearby-list"><div class="empty-state">${esc(t("loading"))}</div></div>
+  `;
+
+  bindNearbyControls(container);
+
+  try {
+    const data = await api.nearby(loc.lat, loc.lng, state.radius, state.nearbyOperators, forceRefresh);
+    state.nearbyData = data;
+    renderStopList(container, data.stops || []);
+    if (state.showMap) {
+      renderMiniMap(container, loc, data.stops || []);
+    }
+  } catch (err) {
+    const list = container.querySelector("#nearby-list");
+    if (list) list.innerHTML = `<div class="empty-state">${esc(err.message)}</div>`;
+  }
+}
+
+function bindNearbyControls(container) {
+  container.querySelector("#btn-gps").onclick = () => {
+    if (!navigator.geolocation) {
+      showToast(t("gps_failed"));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        state.location = {
+          name_tc: "目前位置 (GPS)",
+          name_en: "Current Location (GPS)",
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+        };
+        savePref("location", state.location);
+        showToast(t("loc_updated"));
+        renderNearby(container, { forceRefresh: true });
+      },
+      () => showToast(t("gps_failed")),
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
+
+  container.querySelector("#btn-toggle-map").onclick = () => {
+    state.showMap = !state.showMap;
+    if (!state.showMap && mapInstance) {
+      mapInstance.remove();
+      mapInstance = null;
+    }
+    renderNearby(container);
+  };
+
+  const placeInput = container.querySelector("#nearby-place-input");
+  const placeResBox = container.querySelector("#nearby-place-results");
+  const runPlaceSearch = async () => {
+    const q = placeInput.value.trim();
+    if (!q) {
+      placeResBox.innerHTML = "";
+      return;
+    }
+    placeResBox.innerHTML = `<div class="muted mb-8">${esc(t("loading"))}</div>`;
+    try {
+      const res = await api.places(q);
+      const places = res.places || [];
+      if (!places.length) {
+        placeResBox.innerHTML = `<div class="muted mb-8">未搵到相符香港地點</div>`;
+        return;
+      }
+      placeResBox.innerHTML = `
+        <div class="search-dropdown mb-8">
+          ${places
+            .map(
+              (p, i) => `
+            <div class="search-option" data-place-i="${i}">
+              <span>📍</span>
+              <div>
+                <div class="fw-700 small">${esc(pickLang(p.name_tc, p.name_en))}</div>
+                <div class="muted">${esc(pickLang(p.district_tc, p.district_en))}</div>
+              </div>
+            </div>`
+            )
+            .join("")}
+        </div>
+      `;
+      placeResBox.querySelectorAll("[data-place-i]").forEach((el) => {
+        el.onclick = () => {
+          const p = places[Number(el.dataset.placeI)];
+          state.location = { name_tc: p.name_tc, name_en: p.name_en, lat: p.lat, lng: p.lng };
+          savePref("location", state.location);
+          renderNearby(container, { forceRefresh: true });
+        };
+      });
+    } catch {
+      placeResBox.innerHTML = "";
+    }
+  };
+  container.querySelector("#btn-place-go").onclick = runPlaceSearch;
+  placeInput.onkeydown = (e) => {
+    if (e.key === "Enter") runPlaceSearch();
+  };
+
+  container.querySelectorAll("[data-preset-idx]").forEach((btn) => {
+    btn.onclick = () => {
+      state.location = PRESET_LOCATIONS[Number(btn.dataset.presetIdx)];
+      savePref("location", state.location);
+      renderNearby(container, { forceRefresh: true });
+    };
+  });
+
+  container.querySelectorAll("[data-op]").forEach((btn) => {
+    btn.onclick = () => {
+      const op = btn.dataset.op;
+      if (op === "ALL") {
+        state.nearbyOperators = [];
+      } else if (state.nearbyOperators.includes(op)) {
+        state.nearbyOperators = state.nearbyOperators.filter((x) => x !== op);
+      } else {
+        state.nearbyOperators = [...state.nearbyOperators, op];
+      }
+      renderNearby(container);
+    };
+  });
+
+  container.querySelectorAll("[data-radius]").forEach((btn) => {
+    btn.onclick = () => {
+      state.radius = Number(btn.dataset.radius);
+      savePref("radius", state.radius);
+      renderNearby(container);
+    };
+  });
+}
+
+function renderStopList(container, stops) {
+  const list = container.querySelector("#nearby-list");
+  if (!list) return;
+  if (!stops.length) {
+    list.innerHTML = `<div class="card empty-state"><div class="big-ico">🚌</div><div>${esc(t("nearby_empty"))}</div></div>`;
+    return;
+  }
+
+  list.innerHTML = stops
+    .map((s) => {
+      const stopName = pickLang(s.name_tc, s.name_en);
+      const cardId = `stop-card-${s.operator}-${s.stop_id}`;
+      const routesHtml = (s.routes || [])
+        .slice(0, 12)
+        .map((r) => {
+          const dest = pickLang(r.dest_tc, r.dest_en);
+          const first = r.etas?.[0] || null;
+          const rest = (r.etas || []).slice(1, 3);
+          const subHtml = rest
+            .map((e) => `<span class="eta-sub-pill">${e.eta_min === null ? "-" : e.eta_min <= 0 ? t("arriving") : `${e.eta_min}${t("min_short")}`}</span>`)
+            .join("");
+          const extraBits = [];
+          if (first?.platform) extraBits.push(`${t("platform")} ${first.platform}`);
+          if (first?.train_length) extraBits.push(`${first.train_length}${t("cars")}`);
+          const rmk = pickLang(first?.remark_tc, first?.remark_en);
+          if (rmk && r.operator !== "MTR") extraBits.push(rmk);
+
+          return `
+            <div class="eta-row">
+              <div class="eta-route-info" data-open-route="${esc(r.operator)}|${esc(r.route_key)}|${esc(s.stop_id)}">
+                ${renderRouteBadge(r.operator, r.route_code, r.color)}
+                <div class="eta-dest">
+                  <div class="eta-dest-main">${esc(t("to_dest"))} ${esc(dest)}</div>
+                  <div class="eta-dest-sub">${esc(extraBits.join(" · "))}</div>
+                </div>
+              </div>
+              <div class="eta-times">
+                <div>
+                  ${formatEtaPrimary(first)}
+                  ${subHtml ? `<div class="eta-sub-pills">${subHtml}</div>` : ""}
+                </div>
+                <button type="button" class="btn-icon" title="Bookmark"
+                  data-bm-route="${esc(
+                    JSON.stringify({
+                      operator: r.operator,
+                      route_key: r.route_key,
+                      route_code: r.route_code,
+                      direction: r.direction,
+                      dest_tc: r.dest_tc,
+                      dest_en: r.dest_en,
+                      stop_id: s.stop_id,
+                      stop_name_tc: s.name_tc,
+                      stop_name_en: s.name_en,
+                      color: r.color || null,
+                    })
+                  )}">⭐</button>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      return `
+        <section class="card stop-card" id="${esc(cardId)}">
+          <div class="card-header">
+            <div>
+              <div class="row">
+                ${renderOpBadge(s.operator)}
+                <span class="fw-700">${esc(stopName)}</span>
+              </div>
+              <div class="muted mono mt-8" style="margin-top:3px">
+                ${s.distance_m}m · ${esc(t("walk_approx"))} ${s.walk_min} ${esc(t("min"))}
+              </div>
+            </div>
+          </div>
+          <div>${routesHtml || `<div class="muted">${esc(t("no_eta"))}</div>`}</div>
+        </section>
+      `;
+    })
+    .join("");
+
+  list.querySelectorAll("[data-open-route]").forEach((el) => {
+    el.onclick = () => {
+      const [op, rk, sid] = el.dataset.openRoute.split("|");
+      openRouteDetailModal(op, rk, sid);
+    };
+  });
+
+  list.querySelectorAll("[data-bm-route]").forEach((btn) => {
+    btn.onclick = () => {
+      const payload = JSON.parse(btn.dataset.bmRoute);
+      const dest = pickLang(payload.dest_tc, payload.dest_en);
+      const sname = pickLang(payload.stop_name_tc, payload.stop_name_en);
+      openBookmarkPicker({
+        kind: "stop_route",
+        title: `${payload.route_code} → ${dest} @ ${sname}`,
+        payload,
+      });
+    };
+  });
+}
+
+async function renderMiniMap(container, loc, stops) {
+  const mapEl = container.querySelector("#nearby-mini-map");
+  if (!mapEl) return;
+  try {
+    const L = await ensureLeaflet();
+    if (mapInstance) {
+      mapInstance.remove();
+      mapInstance = null;
+    }
+    mapInstance = L.map(mapEl, { zoomControl: true }).setView([loc.lat, loc.lng], 16);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "&copy; OpenStreetMap",
+      maxZoom: 19,
+    }).addTo(mapInstance);
+
+    L.circle([loc.lat, loc.lng], {
+      radius: state.radius,
+      color: "#0284c7",
+      fillOpacity: 0.08,
+      weight: 1.5,
+    }).addTo(mapInstance);
+
+    L.circleMarker([loc.lat, loc.lng], {
+      radius: 7,
+      color: "#ffffff",
+      weight: 2,
+      fillColor: "#0284c7",
+      fillOpacity: 1,
+    })
+      .addTo(mapInstance)
+      .bindPopup(esc(pickLang(loc.name_tc, loc.name_en)));
+
+    mapMarkers = [];
+    for (const s of stops) {
+      if (s.lat == null || s.lng == null) continue;
+      const color = routeColor(s.operator);
+      const m = L.circleMarker([s.lat, s.lng], {
+        radius: 8,
+        color: "#ffffff",
+        weight: 2,
+        fillColor: color,
+        fillOpacity: 0.95,
+      }).addTo(mapInstance);
+
+      m.bindTooltip(`${opLabel(s.operator)} · ${pickLang(s.name_tc, s.name_en)} (${s.distance_m}m)`);
+      m.on("click", () => {
+        const card = document.getElementById(`stop-card-${s.operator}-${s.stop_id}`);
+        if (card) {
+          document.querySelectorAll(".stop-card.highlighted").forEach((c) => c.classList.remove("highlighted"));
+          card.classList.add("highlighted");
+          card.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      });
+      mapMarkers.push(m);
+    }
+  } catch {
+    mapEl.innerHTML = `<div class="empty-state">地圖載入失敗（請檢查網絡連線）</div>`;
+  }
+}

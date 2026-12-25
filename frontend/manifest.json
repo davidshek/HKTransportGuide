@@ -1,0 +1,18 @@
+{
+  "name": "香港交通實時到站 HKTransportGuide",
+  "short_name": "HK交通到站",
+  "description": "香港九巴、城巴、港鐵、專線小巴、輕鐵及港鐵巴士實時到站時間與多程轉乘等候計算",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

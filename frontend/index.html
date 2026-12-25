@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>香港交通實時到站 · HKTransportGuide</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="brand">
+        <img src="./icon.svg" alt="" class="brand-icon" />
+        <div class="brand-text">
+          <h1 id="app-title">香港交通到站</h1>
+          <div id="sync-badge" class="sync-badge" title="資料同步狀態"></div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button id="btn-refresh" class="icon-pill" type="button" title="即時更新">
+          <span class="refresh-spin" id="refresh-icon">↻</span>
+          <span id="refresh-countdown" class="mono">30s</span>
+        </button>
+        <button id="btn-lang" class="icon-pill" type="button" title="切換語言">EN</button>
+        <button id="btn-theme" class="icon-pill" type="button" title="切換深淺色">🌙</button>
+      </div>
+    </header>
+
+    <main id="app-main" class="app-main" aria-live="polite"></main>
+
+    <nav class="bottom-nav" aria-label="主導覽">
+      <button class="nav-btn active" data-tab="nearby" type="button">
+        <span class="nav-ico">📍</span>
+        <span class="nav-lbl" data-i18n="tab_nearby">附近</span>
+      </button>
+      <button class="nav-btn" data-tab="bookmarks" type="button">
+        <span class="nav-ico">⭐</span>
+        <span class="nav-lbl" data-i18n="tab_bookmarks">常用</span>
+      </button>
+      <button class="nav-btn" data-tab="transfers" type="button">
+        <span class="nav-ico">🔀</span>
+        <span class="nav-lbl" data-i18n="tab_transfers">接駁</span>
+      </button>
+      <button class="nav-btn" data-tab="search" type="button">
+        <span class="nav-ico">🔍</span>
+        <span class="nav-lbl" data-i18n="tab_search">搜尋</span>
+      </button>
+    </nav>
+  </div>
+
+  <div id="modal-root" class="modal-root hidden" role="dialog" aria-modal="true"></div>
+  <div id="toast-root" class="toast-root" aria-live="assertive"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,378 @@
+import { api } from "../api.js";
+import { pickLang, t } from "../i18n.js";
+import { state } from "../state.js";
+import {
+  closeModal,
+  esc,
+  formatClock,
+  formatEtaPrimary,
+  openModal,
+  openRouteDetailModal,
+  renderOpBadge,
+  renderRouteBadge,
+  showToast,
+} from "../ui.js";
+
+export async function renderBookmarks(container, { forceRefresh = false } = {}) {
+  try {
+    const res = await api.listBookmarkGroups();
+    state.bookmarkGroups = res.groups || [];
+  } catch (err) {
+    container.innerHTML = `<div class="card empty-state">${esc(err.message)}</div>`;
+    return;
+  }
+
+  const groups = state.bookmarkGroups;
+  if (!state.activeGroupId || !groups.some((g) => g.id === state.activeGroupId)) {
+    state.activeGroupId = groups[0]?.id ?? null;
+  }
+  const activeGroup = groups.find((g) => g.id === state.activeGroupId) || null;
+
+  container.innerHTML = `
+    <div class="card">
+      <div class="row-between mb-8" style="flex-wrap:wrap;gap:6px">
+        <div class="fw-700">⭐ ${esc(t("tab_bookmarks"))}</div>
+        <div class="row">
+          <button type="button" class="btn btn-sm" id="btn-add-group">${esc(t("bookmarks_add_group"))}</button>
+          <button type="button" class="btn btn-sm" id="btn-export-bm">⬇️ ${esc(t("bookmarks_export"))}</button>
+          <button type="button" class="btn btn-sm" id="btn-import-bm">⬆️ ${esc(t("bookmarks_import"))}</button>
+        </div>
+      </div>
+
+      <div class="chip-row">
+        ${groups
+          .map(
+            (g) => `
+          <button type="button" class="chip ${g.id === state.activeGroupId ? "active" : ""}" data-gid="${g.id}">
+            ${esc(g.name)} (${(g.bookmarks || []).length})
+          </button>`
+          )
+          .join("")}
+      </div>
+
+      ${
+        activeGroup
+          ? `<div class="row-between">
+              <span class="muted">${esc(activeGroup.name)} · ${(activeGroup.bookmarks || []).length} 項</span>
+              <div class="row">
+                <button type="button" class="btn btn-sm" id="btn-rename-group">✏️ ${esc(t("group_rename"))}</button>
+                ${
+                  groups.length > 1
+                    ? `<button type="button" class="btn btn-sm btn-danger" id="btn-delete-group">🗑️ ${esc(t("group_delete"))}</button>`
+                    : ""
+                }
+              </div>
+            </div>`
+          : ""
+      }
+    </div>
+
+    <div id="bookmarks-list"></div>
+  `;
+
+  bindGroupControls(container, activeGroup);
+  await renderGroupBookmarks(container, activeGroup, forceRefresh);
+}
+
+function bindGroupControls(container, activeGroup) {
+  container.querySelectorAll("[data-gid]").forEach((btn) => {
+    btn.onclick = () => {
+      state.activeGroupId = Number(btn.dataset.gid);
+      renderBookmarks(container);
+    };
+  });
+
+  container.querySelector("#btn-add-group").onclick = () => {
+    openModal(
+      `
+      <div class="row-between mb-8">
+        <h3 style="margin:0">${esc(t("bookmarks_add_group"))}</h3>
+        <button type="button" class="btn-icon" id="modal-close">✕</button>
+      </div>
+      <input id="new-group-name" class="input mb-8" placeholder="例如：返學、週末逛街" />
+      <div class="row" style="justify-content:flex-end">
+        <button type="button" class="btn" id="btn-cancel">${esc(t("cancel"))}</button>
+        <button type="button" class="btn btn-primary" id="btn-save">${esc(t("save"))}</button>
+      </div>
+      `,
+      (sheet) => {
+        sheet.querySelector("#modal-close").onclick = closeModal;
+        sheet.querySelector("#btn-cancel").onclick = closeModal;
+        sheet.querySelector("#btn-save").onclick = async () => {
+          const name = sheet.querySelector("#new-group-name").value.trim();
+          if (!name) return;
+          const g = await api.createBookmarkGroup(name);
+          state.activeGroupId = g.id;
+          closeModal();
+          renderBookmarks(container);
+        };
+      }
+    );
+  };
+
+  if (activeGroup) {
+    const renBtn = container.querySelector("#btn-rename-group");
+    if (renBtn) {
+      renBtn.onclick = () => {
+        openModal(
+          `
+          <div class="row-between mb-8">
+            <h3 style="margin:0">${esc(t("group_rename"))}</h3>
+            <button type="button" class="btn-icon" id="modal-close">✕</button>
+          </div>
+          <input id="rename-group-input" class="input mb-8" value="${esc(activeGroup.name)}" />
+          <div class="row" style="justify-content:flex-end">
+            <button type="button" class="btn" id="btn-cancel">${esc(t("cancel"))}</button>
+            <button type="button" class="btn btn-primary" id="btn-save">${esc(t("save"))}</button>
+          </div>
+          `,
+          (sheet) => {
+            sheet.querySelector("#modal-close").onclick = closeModal;
+            sheet.querySelector("#btn-cancel").onclick = closeModal;
+            sheet.querySelector("#btn-save").onclick = async () => {
+              const name = sheet.querySelector("#rename-group-input").value.trim();
+              if (!name) return;
+              await api.updateBookmarkGroup(activeGroup.id, { name });
+              closeModal();
+              renderBookmarks(container);
+            };
+          }
+        );
+      };
+    }
+
+    const delBtn = container.querySelector("#btn-delete-group");
+    if (delBtn) {
+      delBtn.onclick = async () => {
+        await api.deleteBookmarkGroup(activeGroup.id);
+        state.activeGroupId = null;
+        renderBookmarks(container);
+      };
+    }
+  }
+
+  container.querySelector("#btn-export-bm").onclick = async () => {
+    try {
+      const data = await api.exportBookmarks();
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "hktg-bookmarks.json";
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("已匯出 hktg-bookmarks.json");
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  container.querySelector("#btn-import-bm").onclick = () => {
+    openModal(
+      `
+      <div class="row-between mb-8">
+        <h3 style="margin:0">${esc(t("bookmarks_import"))}</h3>
+        <button type="button" class="btn-icon" id="modal-close">✕</button>
+      </div>
+      <div class="mb-8">
+        <input type="file" id="import-file" accept=".json,application/json" class="input mb-8" />
+        <textarea id="import-json-text" class="input" rows="6" placeholder="或直接貼上匯出嘅 JSON 內容..."></textarea>
+      </div>
+      <label class="row mb-8 small">
+        <input type="checkbox" id="import-replace" />
+        <span>覆蓋現有分組（唔剔則合併）</span>
+      </label>
+      <div class="row" style="justify-content:flex-end">
+        <button type="button" class="btn" id="btn-cancel">${esc(t("cancel"))}</button>
+        <button type="button" class="btn btn-primary" id="btn-do-import">${esc(t("bookmarks_import"))}</button>
+      </div>
+      `,
+      (sheet) => {
+        sheet.querySelector("#modal-close").onclick = closeModal;
+        sheet.querySelector("#btn-cancel").onclick = closeModal;
+        sheet.querySelector("#import-file").onchange = async (e) => {
+          const f = e.target.files?.[0];
+          if (f) {
+            sheet.querySelector("#import-json-text").value = await f.text();
+          }
+        };
+        sheet.querySelector("#btn-do-import").onclick = async () => {
+          try {
+            const parsed = JSON.parse(sheet.querySelector("#import-json-text").value);
+            const replace = sheet.querySelector("#import-replace").checked;
+            const res = await api.importBookmarks(parsed, replace);
+            showToast(`已匯入 ${res.imported_bookmarks} 個收藏`);
+            closeModal();
+            renderBookmarks(container);
+          } catch (err) {
+            showToast(err.message);
+          }
+        };
+      }
+    );
+  };
+}
+
+async function renderGroupBookmarks(container, group, forceRefresh) {
+  const listEl = container.querySelector("#bookmarks-list");
+  if (!listEl) return;
+  const items = group?.bookmarks || [];
+  if (!items.length) {
+    listEl.innerHTML = `<div class="card empty-state"><div class="big-ico">⭐</div><div>${esc(t("bookmarks_empty_group"))}</div></div>`;
+    return;
+  }
+
+  listEl.innerHTML = `<div class="empty-state">${esc(t("loading"))}</div>`;
+
+  // Batch fetch single stop_route bookmarks
+  const stopItems = items.filter((b) => b.kind === "stop_route");
+  const transferItems = items.filter((b) => b.kind === "transfer");
+
+  const etaByKey = new Map();
+  if (stopItems.length) {
+    try {
+      const res = await api.batchEta(
+        stopItems.map((b) => ({
+          operator: b.payload.operator,
+          route_key: b.payload.route_key,
+          stop_id: b.payload.stop_id,
+        })),
+        forceRefresh
+      );
+      for (const r of res.results || []) {
+        etaByKey.set(`${r.operator}|${r.route_key}|${r.stop_id}`, r.etas || []);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const transferEvalMap = new Map();
+  await Promise.all(
+    transferItems.map(async (b) => {
+      try {
+        const ev = await api.transferEvaluate(
+          b.payload.legs || [],
+          b.payload.transfers || [],
+          b.payload.mode || "before_boarding",
+          forceRefresh
+        );
+        transferEvalMap.set(b.id, ev);
+      } catch {
+        transferEvalMap.set(b.id, null);
+      }
+    })
+  );
+
+  listEl.innerHTML = items
+    .map((b) => {
+      if (b.kind === "stop_route") {
+        const p = b.payload;
+        const etas = etaByKey.get(`${p.operator}|${p.route_key}|${p.stop_id}`) || [];
+        const first = etas[0] || null;
+        const rest = etas.slice(1, 3);
+        const dest = pickLang(p.dest_tc, p.dest_en);
+        const sname = pickLang(p.stop_name_tc, p.stop_name_en);
+
+        return `
+          <article class="card">
+            <div class="eta-row" style="border-top:none;padding:0">
+              <div class="eta-route-info" data-open-bm-route="${esc(p.operator)}|${esc(p.route_key)}|${esc(p.stop_id)}">
+                ${renderRouteBadge(p.operator, p.route_code, p.color)}
+                <div class="eta-dest">
+                  <div class="row" style="gap:5px">
+                    ${renderOpBadge(p.operator)}
+                    <span class="eta-dest-main">${esc(t("to_dest"))} ${esc(dest)}</span>
+                  </div>
+                  <div class="eta-dest-sub">📍 ${esc(sname)}</div>
+                </div>
+              </div>
+              <div class="eta-times">
+                <div>
+                  ${formatEtaPrimary(first)}
+                  ${
+                    rest.length
+                      ? `<div class="eta-sub-pills">${rest
+                          .map((e) => `<span class="eta-sub-pill">${e.eta_min === null ? "-" : `${e.eta_min}${t("min_short")}`}</span>`)
+                          .join("")}</div>`
+                      : ""
+                  }
+                </div>
+                <button type="button" class="btn-icon" data-del-bm="${b.id}" title="Delete">🗑️</button>
+              </div>
+            </div>
+          </article>
+        `;
+      }
+
+      // Multi-leg transfer bookmark card
+      const p = b.payload;
+      const ev = transferEvalMap.get(b.id);
+      const j0 = ev?.journeys?.[0] || null;
+      const legBadges = (p.legs || [])
+        .map((l) => renderRouteBadge(l.operator, l.route_code || l.route_key.split(":")[0], l.color))
+        .join(`<span class="muted">→</span>`);
+
+      let summaryHtml = `<div class="muted">${esc(t("no_eta"))}</div>`;
+      if (j0) {
+        const segs = (j0.transfers || [])
+          .map((tr, i) => {
+            const stText = t(`status_${tr.status}`);
+            const waitText = tr.wait_min !== null ? `${t("wait_transfer")} ${tr.wait_min} ${t("min")}` : stText;
+            return `
+              <div class="tl-wait-box ${esc(tr.status)}" style="margin:6px 0;padding:7px 10px">
+                <div class="row-between">
+                  <span class="fw-700 small">${esc(t("leg_n", { n: i + 1 }))} → ${esc(t("leg_n", { n: i + 2 }))}</span>
+                  <span class="fw-700">${esc(waitText)} · ${esc(stText)}</span>
+                </div>
+                <div class="small mono" style="opacity:0.9">
+                  ${formatClock(tr.ready_iso)} → ${formatClock(tr.caught_eta_iso)} (${esc(t("walk_dist"))} ${tr.walk_min}${esc(t("min_short"))})
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+        summaryHtml = segs;
+      }
+
+      return `
+        <article class="card">
+          <div class="row-between mb-8">
+            <div>
+              <div class="fw-700">🔀 ${esc(b.title)}</div>
+              <div class="row mt-8" style="margin-top:4px;flex-wrap:wrap">${legBadges}</div>
+            </div>
+            <div class="row">
+              <button type="button" class="btn btn-sm btn-primary" data-open-transfer="${b.id}">${esc(t("open_in_transfer"))}</button>
+              <button type="button" class="btn-icon" data-del-bm="${b.id}" title="Delete">🗑️</button>
+            </div>
+          </div>
+          ${summaryHtml}
+        </article>
+      `;
+    })
+    .join("");
+
+  listEl.querySelectorAll("[data-open-bm-route]").forEach((el) => {
+    el.onclick = () => {
+      const [op, rk, sid] = el.dataset.openBmRoute.split("|");
+      openRouteDetailModal(op, rk, sid);
+    };
+  });
+
+  listEl.querySelectorAll("[data-del-bm]").forEach((btn) => {
+    btn.onclick = async () => {
+      await api.deleteBookmark(Number(btn.dataset.delBm));
+      showToast(t("bookmarks_deleted"));
+      renderBookmarks(container);
+    };
+  });
+
+  listEl.querySelectorAll("[data-open-transfer]").forEach((btn) => {
+    btn.onclick = () => {
+      const bm = items.find((x) => x.id === Number(btn.dataset.openTransfer));
+      if (!bm) return;
+      window.dispatchEvent(new CustomEvent("hktg:load-transfer-bookmark", { detail: bm.payload }));
+    };
+  });
+}

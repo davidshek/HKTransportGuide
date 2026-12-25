@@ -1,0 +1,80 @@
+export const PRESET_LOCATIONS = [
+  { name_tc: "旺角", name_en: "Mong Kok", lat: 22.3193, lng: 114.1694 },
+  { name_tc: "中環", name_en: "Central", lat: 22.2819, lng: 114.1583 },
+  { name_tc: "金鐘", name_en: "Admiralty", lat: 22.2790, lng: 114.1655 },
+  { name_tc: "銅鑼灣", name_en: "Causeway Bay", lat: 22.2801, lng: 114.1850 },
+  { name_tc: "尖沙咀", name_en: "Tsim Sha Tsui", lat: 22.2974, lng: 114.1722 },
+  { name_tc: "沙田", name_en: "Sha Tin", lat: 22.3824, lng: 114.1879 },
+  { name_tc: "大埔墟", name_en: "Tai Po Market", lat: 22.4446, lng: 114.1704 },
+  { name_tc: "屯門", name_en: "Tuen Mun", lat: 22.3952, lng: 113.9731 },
+  { name_tc: "元朗", name_en: "Yuen Long", lat: 22.4460, lng: 114.0348 },
+];
+
+function loadPref(key, fallback) {
+  try {
+    const v = localStorage.getItem(`hktg_${key}`);
+    return v !== null ? JSON.parse(v) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function savePref(key, val) {
+  try {
+    localStorage.setItem(`hktg_${key}`, JSON.stringify(val));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+const defaultTheme =
+  loadPref("theme", null) ||
+  (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+
+export const state = {
+  tab: "nearby",
+  lang: loadPref("lang", "tc"),
+  theme: defaultTheme,
+  location: loadPref("location", PRESET_LOCATIONS[0]),
+  radius: loadPref("radius", 400),
+  nearbyOperators: [],
+  showMap: false,
+  nearbyData: null,
+  bookmarkGroups: [],
+  activeGroupId: null,
+  searchQuery: "",
+  searchOperators: [],
+  searchResults: null,
+  transfer: loadPref("transfer_draft", {
+    mode: "before_boarding",
+    legs: [
+      { operator: "", route_key: "", route: null, stops: [], board_stop_id: "", ride_min: 12 },
+      { operator: "", route_key: "", route: null, stops: [], board_stop_id: "", ride_min: 10 },
+    ],
+    candidates: null,
+    selectedPairs: {},
+    walkOverrides: {},
+    evaluation: null,
+    selectedOptionIdx: 0,
+  }),
+  countdown: 30,
+};
+
+export function persistTransferDraft() {
+  savePref("transfer_draft", {
+    mode: state.transfer.mode,
+    legs: state.transfer.legs.map((l) => ({
+      operator: l.operator,
+      route_key: l.route_key,
+      route: l.route,
+      stops: [],
+      board_stop_id: l.board_stop_id,
+      ride_min: l.ride_min,
+    })),
+    candidates: null,
+    selectedPairs: state.transfer.selectedPairs,
+    walkOverrides: state.transfer.walkOverrides,
+    evaluation: null,
+    selectedOptionIdx: 0,
+  });
+}

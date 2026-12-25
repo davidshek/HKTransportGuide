@@ -1,0 +1,19 @@
+# Local SQLite database (contains user's personal bookmarks)
+data/hk_transport.db
+data/hk_transport.db-wal
+data/hk_transport.db-shm
+
+# Build outputs
+dist/
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# OS & editor files
+.DS_Store
+.vscode/
+.idea/

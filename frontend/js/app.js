@@ -1,0 +1,202 @@
+import { api } from "./api.js";
+import { t } from "./i18n.js";
+import { persistTransferDraft, savePref, state } from "./state.js";
+import { renderBookmarks } from "./views/bookmarks.js";
+import { renderNearby } from "./views/nearby.js";
+import { renderSearch } from "./views/search.js";
+import { renderTransfers } from "./views/transfers.js";
+
+const mainEl = document.getElementById("app-main");
+const titleEl = document.getElementById("app-title");
+const syncBadgeEl = document.getElementById("sync-badge");
+const btnRefresh = document.getElementById("btn-refresh");
+const refreshIcon = document.getElementById("refresh-icon");
+const countdownEl = document.getElementById("refresh-countdown");
+const btnLang = document.getElementById("btn-lang");
+const btnTheme = document.getElementById("btn-theme");
+
+function applyTheme() {
+  document.documentElement.setAttribute("data-theme", state.theme);
+  btnTheme.textContent = state.theme === "dark" ? "☀️" : "🌙";
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", state.theme === "dark" ? "#090e1a" : "#0f172a");
+}
+
+function applyLangChrome() {
+  document.documentElement.lang = state.lang === "en" ? "en" : "zh-Hant";
+  titleEl.textContent = t("app_title");
+  btnLang.textContent = state.lang === "en" ? "繁" : "EN";
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    el.textContent = t(el.dataset.i18n);
+  });
+}
+
+function updateNavActive() {
+  document.querySelectorAll(".nav-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === state.tab);
+  });
+}
+
+async function renderCurrentView(forceRefresh = false) {
+  updateNavActive();
+  if (forceRefresh) {
+    refreshIcon.classList.add("spinning");
+    state.countdown = 30;
+    countdownEl.textContent = "30s";
+  }
+  try {
+    if (state.tab === "nearby") {
+      await renderNearby(mainEl, { forceRefresh });
+    } else if (state.tab === "bookmarks") {
+      await renderBookmarks(mainEl, { forceRefresh });
+    } else if (state.tab === "transfers") {
+      await renderTransfers(mainEl, { forceRefresh });
+    } else if (state.tab === "search") {
+      renderSearch(mainEl);
+    }
+  } finally {
+    refreshIcon.classList.remove("spinning");
+  }
+}
+
+async function pollSyncStatus() {
+  try {
+    const res = await api.syncStatus();
+    const ops = res.operators || {};
+    const keys = Object.keys(ops);
+    const indexing = keys.filter((k) => ["syncing", "syncing_routes", "routes_ready", "indexing"].includes(ops[k].status));
+    const totalStops = keys.reduce((acc, k) => acc + (ops[k].stops_count || 0), 0);
+
+    if (!keys.length || indexing.length > 0) {
+      syncBadgeEl.classList.add("syncing");
+      const detail = indexing
+        .map((k) => {
+          const o = ops[k];
+          return o.total_count > 0 ? `${k} ${o.synced_count}/${o.total_count}` : k;
+        })
+        .slice(0, 2)
+        .join(", ");
+      syncBadgeEl.innerHTML = `<span class="dot"></span>${t("sync_indexing")}${detail ? ` (${detail})` : ""} · ${totalStops} 站`;
+      setTimeout(pollSyncStatus, 4000);
+    } else {
+      syncBadgeEl.classList.remove("syncing");
+      syncBadgeEl.innerHTML = `<span class="dot"></span>${t("sync_ready")} · ${totalStops.toLocaleString()} 站`;
+    }
+  } catch {
+    syncBadgeEl.innerHTML = `<span class="dot"></span>${t("sync_syncing")}`;
+    setTimeout(pollSyncStatus, 5000);
+  }
+}
+
+// Navigation & Chrome listeners
+document.querySelectorAll(".nav-btn").forEach((btn) => {
+  btn.onclick = () => {
+    state.tab = btn.dataset.tab;
+    renderCurrentView(false);
+  };
+});
+
+btnRefresh.onclick = () => renderCurrentView(true);
+
+btnLang.onclick = () => {
+  state.lang = state.lang === "tc" ? "en" : "tc";
+  savePref("lang", state.lang);
+  applyLangChrome();
+  pollSyncStatus();
+  renderCurrentView(false);
+};
+
+btnTheme.onclick = () => {
+  state.theme = state.theme === "dark" ? "light" : "dark";
+  savePref("theme", state.theme);
+  applyTheme();
+};
+
+// Cross-view events
+window.addEventListener("hktg:switch-tab", (e) => {
+  state.tab = e.detail;
+  renderCurrentView(false);
+});
+
+window.addEventListener("hktg:bookmarks-changed", () => {
+  if (state.tab === "bookmarks") renderCurrentView(false);
+});
+
+window.addEventListener("hktg:start-transfer", (e) => {
+  const { operator, route_key, route, stops, board_stop_id } = e.detail;
+  state.transfer.legs[0] = {
+    operator,
+    route_key,
+    route,
+    stops: stops || [],
+    board_stop_id: board_stop_id || stops?.[0]?.stop_id || "",
+    ride_min: 10,
+  };
+  state.transfer.candidates = null;
+  state.transfer.evaluation = null;
+  persistTransferDraft();
+  state.tab = "transfers";
+  renderCurrentView(false);
+});
+
+window.addEventListener("hktg:load-transfer-bookmark", (e) => {
+  const p = e.detail;
+  state.transfer.mode = p.mode || "before_boarding";
+  state.transfer.legs = (p.legs || []).map((l) => ({
+    operator: l.operator,
+    route_key: l.route_key,
+    route: {
+      route_code: l.route_code,
+      dest_tc: l.dest_tc,
+      dest_en: l.dest_en,
+      orig_tc: "",
+      orig_en: "",
+      extra: { color: l.color },
+    },
+    stops: [],
+    board_stop_id: l.board_stop_id || "",
+    _savedAlightStopId: l.alight_stop_id || "",
+    _savedBoardStopId: l.board_stop_id || "",
+    ride_min: l.ride_min || 10,
+    _rideTouched: true,
+  }));
+  state.transfer.selectedPairs = {};
+  state.transfer.walkOverrides = {};
+  (p.transfers || []).forEach((tSeg, idx) => {
+    state.transfer.walkOverrides[idx] = tSeg.walk_min;
+  });
+  state.transfer.candidates = null;
+  state.transfer.evaluation = null;
+  persistTransferDraft();
+  state.tab = "transfers";
+  renderCurrentView(true);
+});
+
+// 30-second auto-refresh timer (pauses when tab is hidden)
+setInterval(() => {
+  if (document.hidden) return;
+  if (state.tab === "search") return;
+  state.countdown -= 1;
+  if (state.countdown <= 0) {
+    state.countdown = 30;
+    renderCurrentView(true);
+  }
+  countdownEl.textContent = `${state.countdown}s`;
+}, 1000);
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.tab !== "search") {
+    state.countdown = 30;
+    renderCurrentView(true);
+  }
+});
+
+// Register PWA Service Worker (relative path supports GitHub Pages subpaths)
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+}
+
+applyTheme();
+applyLangChrome();
+pollSyncStatus();
+renderCurrentView(false);

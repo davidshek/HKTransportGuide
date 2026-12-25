@@ -91,6 +91,15 @@ def sync_all_operators(db: Database, max_workers: int = 12) -> None:
     logger.info("Fetching GMB wgs84 coordinates for %d unique stops...", len(missing_gmb))
     gmb.ensure_stops_coords(db, missing_gmb, max_workers=max_workers)
 
+    # Retry KMB route-stop after CTB/GMB cooldown if KMB CloudFront rate-limited the initial burst
+    if db.count_operator_records("KMB")["route_stops"] == 0:
+        logger.info("Retrying KMB bulk route-stop after cooldown...")
+        try:
+            res = kmb.sync_static(db, force=False)
+            logger.info("KMB retry succeeded: %s", res)
+        except Exception as exc:
+            logger.warning("KMB retry failed: %s", exc)
+
 
 def export_static_data(db: Database, out_dir: Path) -> Dict[str, Any]:
     """Export compact per-operator JSON files to out_dir/static-data/."""

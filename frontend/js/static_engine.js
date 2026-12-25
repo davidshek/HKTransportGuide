@@ -563,7 +563,18 @@ async function ensureRouteStopsStatic(op, routeKey) {
   let route = catalog.routesByOp[op]?.get(routeKey);
   let sids = catalog.routeStopsByOp[op]?.get(routeKey) || [];
 
-  if (op === "CTB" && route && sids.length === 0) {
+  if (op === "KMB" && route && sids.length === 0) {
+    try {
+      const dirWord = route.direction === "O" ? "outbound" : "inbound";
+      const res = await fetchJson(
+        `https://data.etabus.gov.hk/v1/transport/kmb/route-stop/${encodeURIComponent(route.route_code)}/${dirWord}/${encodeURIComponent(route.service_type || "1")}`
+      );
+      sids = (res.data || []).map((x) => String(x.stop));
+      catalog.routeStopsByOp.KMB.set(routeKey, sids);
+    } catch {
+      // ignore
+    }
+  } else if (op === "CTB" && route && sids.length === 0) {
     try {
       const dirWord = route.direction === "O" ? "outbound" : "inbound";
       const res = await fetchJson(

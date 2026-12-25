@@ -26,9 +26,12 @@ const MODE_WINDING = { MTR: 1.08, LRT: 1.12 };
 const MODE_DWELL_MIN = { MTR: 0.5, LRT: 0.4, KMB: 0.3, CTB: 0.3, MTR_BUS: 0.3, GMB: 0.2 };
 
 let catalogPromise = null;
+let timetablesPromise = null;
 const catalog = {
   loaded: false,
   manifest: null,
+  loadedOps: new Set(),
+  timetablesLoaded: false,
   timetables: {},
   stopsByOp: {}, // op -> Map(stop_id -> stopObj)
   routesByOp: {}, // op -> Map(route_key -> routeObj)
@@ -192,84 +195,123 @@ function hk80ToWgs84(easting, northing) {
   ];
 }
 
-// ---------- Catalog loading ----------
+// ---------- Catalog loading (resilient, non-blocking timetables, native ?v= cache busting) ----------
+async function fetchJsonWithRetry(url, retries = 1) {
+  let lastErr = null;
+  for (let i = 0; i <= retries; i++) {
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return await resp.json();
+    } catch (err) {
+      lastErr = err;
+      if (i < retries) await new Promise((r) => setTimeout(r, 350 * (i + 1)));
+    }
+  }
+  throw lastErr;
+}
+
+function loadTimetablesLazy() {
+  if (catalog.timetablesLoaded) return Promise.resolve(catalog.timetables);
+  if (timetablesPromise) return timetablesPromise;
+  const file = catalog.manifest?.timetables?.file;
+  if (!file) return Promise.resolve(catalog.timetables);
+  const ver = encodeURIComponent(catalog.manifest?.generated_at || "1");
+  timetablesPromise = fetchJsonWithRetry(`./static-data/${file}?v=${ver}`, 1)
+    .then((data) => {
+      catalog.timetables = data || {};
+      catalog.timetablesLoaded = true;
+      return catalog.timetables;
+    })
+    .catch(() => {
+      timetablesPromise = null;
+      return catalog.timetables;
+    });
+  return timetablesPromise;
+}
+
 async function ensureCatalog() {
-  if (catalog.loaded) return catalog;
+  if (catalog.loaded && catalog.loadedOps.size === OPS.length) return catalog;
   if (catalogPromise) return catalogPromise;
 
   catalogPromise = (async () => {
-    const manifestResp = await fetch("./static-data/manifest.json", { cache: "no-store" });
-    if (!manifestResp.ok) throw new Error("Static transit catalog not found");
-    catalog.manifest = await manifestResp.json();
-
-    const loaders = OPS.map(async (op) => {
-      const meta = catalog.manifest.operators?.[op];
-      const stopsMap = new Map();
-      const routesMap = new Map();
-      const rsMap = new Map();
-      const srMap = new Map();
-      catalog.stopsByOp[op] = stopsMap;
-      catalog.routesByOp[op] = routesMap;
-      catalog.routeStopsByOp[op] = rsMap;
-      catalog.stopRoutesByOp[op] = srMap;
-      if (!meta?.file) return;
-
-      try {
-        const resp = await fetch(`./static-data/${meta.file}`, { cache: "no-store" });
-        if (!resp.ok) return;
-        const data = await resp.json();
-        for (const [sid, arr] of Object.entries(data.stops || {})) {
-          stopsMap.set(sid, {
-            operator: op,
-            stop_id: sid,
-            name_tc: arr[0] || sid,
-            name_en: arr[1] || sid,
-            lat: arr[2],
-            lng: arr[3],
-            extra: {},
-          });
-        }
-        for (const r of data.routes || []) {
-          const routeObj = {
-            operator: op,
-            route_key: r[0],
-            route_code: r[1],
-            direction: r[2],
-            service_type: r[3],
-            orig_tc: r[4],
-            orig_en: r[5],
-            dest_tc: r[6],
-            dest_en: r[7],
-            extra: r[8] || {},
-          };
-          routesMap.set(routeObj.route_key, routeObj);
-          const sids = r[9] || [];
-          rsMap.set(routeObj.route_key, sids);
-          for (const sid of sids) {
-            if (!srMap.has(sid)) srMap.set(sid, []);
-            srMap.get(sid).push(routeObj);
-          }
-        }
-      } catch {
-        // ignore individual operator load failure
+    try {
+      if (!catalog.manifest) {
+        catalog.manifest = await fetchJsonWithRetry(`./static-data/manifest.json?t=${Date.now()}`, 1);
       }
-    });
+      const ver = encodeURIComponent(catalog.manifest.generated_at || "1");
 
-    if (catalog.manifest.timetables?.file) {
-      loaders.push(
-        fetch(`./static-data/${catalog.manifest.timetables.file}`, { cache: "no-store" })
-          .then((r) => (r.ok ? r.json() : {}))
-          .then((data) => {
-            catalog.timetables = data || {};
-          })
-          .catch(() => {})
-      );
+      const loaders = OPS.map(async (op) => {
+        if (catalog.loadedOps.has(op)) return;
+        const meta = catalog.manifest.operators?.[op];
+        if (!catalog.stopsByOp[op]) catalog.stopsByOp[op] = new Map();
+        if (!catalog.routesByOp[op]) catalog.routesByOp[op] = new Map();
+        if (!catalog.routeStopsByOp[op]) catalog.routeStopsByOp[op] = new Map();
+        if (!catalog.stopRoutesByOp[op]) catalog.stopRoutesByOp[op] = new Map();
+        if (!meta?.file) {
+          catalog.loadedOps.add(op);
+          return;
+        }
+
+        const stopsMap = new Map();
+        const routesMap = new Map();
+        const rsMap = new Map();
+        const srMap = new Map();
+
+        try {
+          const data = await fetchJsonWithRetry(`./static-data/${meta.file}?v=${ver}`, 1);
+          for (const [sid, arr] of Object.entries(data.stops || {})) {
+            stopsMap.set(sid, {
+              operator: op,
+              stop_id: sid,
+              name_tc: arr[0] || sid,
+              name_en: arr[1] || sid,
+              lat: arr[2],
+              lng: arr[3],
+              extra: {},
+            });
+          }
+          for (const r of data.routes || []) {
+            const routeObj = {
+              operator: op,
+              route_key: r[0],
+              route_code: r[1],
+              direction: r[2],
+              service_type: r[3],
+              orig_tc: r[4],
+              orig_en: r[5],
+              dest_tc: r[6],
+              dest_en: r[7],
+              extra: r[8] || {},
+            };
+            routesMap.set(routeObj.route_key, routeObj);
+            const sids = r[9] || [];
+            rsMap.set(routeObj.route_key, sids);
+            for (const sid of sids) {
+              if (!srMap.has(sid)) srMap.set(sid, []);
+              srMap.get(sid).push(routeObj);
+            }
+          }
+          catalog.stopsByOp[op] = stopsMap;
+          catalog.routesByOp[op] = routesMap;
+          catalog.routeStopsByOp[op] = rsMap;
+          catalog.stopRoutesByOp[op] = srMap;
+          if (routesMap.size > 0 || (meta.routes_count || 0) === 0) {
+            catalog.loadedOps.add(op);
+          }
+        } catch {
+          // Leave op out of loadedOps so next query automatically retries it instead of locking empty!
+        }
+      });
+
+      await Promise.all(loaders);
+      catalog.loaded = catalog.loadedOps.size === OPS.length;
+      // Kick off 2.9MB timetables.json in background without blocking route search / nearby!
+      loadTimetablesLazy();
+      return catalog;
+    } finally {
+      catalogPromise = null;
     }
-
-    await Promise.all(loaders);
-
-    catalog.loaded = true;
-    return catalog;
   })();
 
   return catalogPromise;
@@ -1079,6 +1121,7 @@ export const staticApi = {
 
   async routeTimetable(operator, routeKey) {
     await ensureCatalog();
+    await loadTimetablesLazy();
     const op = operator.toUpperCase();
     const route = catalog.routesByOp[op]?.get(routeKey);
     return {
@@ -1212,13 +1255,17 @@ export const staticApi = {
   },
 
   async transferEvaluate(legs, transfers, mode = "before_boarding", refresh = false) {
+    await ensureCatalog();
     const nowMs = Date.now();
-    const legEtas = await Promise.all(
-      legs.map((leg, idx) => {
-        const qStop = idx === 0 && mode === "on_board" ? leg.alight_stop_id : leg.board_stop_id;
-        return fetchRouteStopEtas(String(leg.operator).toUpperCase(), String(leg.route_key), String(qStop), refresh).catch(() => []);
-      })
-    );
+    const [legEtas] = await Promise.all([
+      Promise.all(
+        legs.map((leg, idx) => {
+          const qStop = idx === 0 && mode === "on_board" ? leg.alight_stop_id : leg.board_stop_id;
+          return fetchRouteStopEtas(String(leg.operator).toUpperCase(), String(leg.route_key), String(qStop), refresh).catch(() => []);
+        })
+      ),
+      loadTimetablesLazy(),
+    ]);
 
     const parsedByLeg = legEtas.map((list) =>
       list

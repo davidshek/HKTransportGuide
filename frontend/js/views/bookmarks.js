@@ -1,5 +1,6 @@
 import { api } from "../api.js";
 import { pickLang, t } from "../i18n.js";
+import { icon } from "../icons.js";
 import { state } from "../state.js";
 import {
   closeModal,
@@ -31,11 +32,11 @@ export async function renderBookmarks(container, { forceRefresh = false } = {}) 
   container.innerHTML = `
     <div class="card">
       <div class="row-between mb-8" style="flex-wrap:wrap;gap:6px">
-        <div class="fw-700">⭐ ${esc(t("tab_bookmarks"))}</div>
+        <div class="fw-700 row">${icon("star", 15)} <span>${esc(t("tab_bookmarks"))}</span></div>
         <div class="row">
-          <button type="button" class="btn btn-sm" id="btn-add-group">${esc(t("bookmarks_add_group"))}</button>
-          <button type="button" class="btn btn-sm" id="btn-export-bm">⬇️ ${esc(t("bookmarks_export"))}</button>
-          <button type="button" class="btn btn-sm" id="btn-import-bm">⬆️ ${esc(t("bookmarks_import"))}</button>
+          <button type="button" class="btn btn-sm" id="btn-add-group">${icon("plus", 14)} ${esc(t("bookmarks_add_group").replace(/^\+\s*/, ""))}</button>
+          <button type="button" class="btn btn-sm" id="btn-export-bm">${icon("download", 14)} ${esc(t("bookmarks_export"))}</button>
+          <button type="button" class="btn btn-sm" id="btn-import-bm">${icon("upload", 14)} ${esc(t("bookmarks_import"))}</button>
         </div>
       </div>
 
@@ -55,10 +56,10 @@ export async function renderBookmarks(container, { forceRefresh = false } = {}) 
           ? `<div class="row-between">
               <span class="muted">${esc(activeGroup.name)} · ${(activeGroup.bookmarks || []).length} 項</span>
               <div class="row">
-                <button type="button" class="btn btn-sm" id="btn-rename-group">✏️ ${esc(t("group_rename"))}</button>
+                <button type="button" class="btn btn-sm" id="btn-rename-group">${icon("edit", 13)} ${esc(t("group_rename"))}</button>
                 ${
                   groups.length > 1
-                    ? `<button type="button" class="btn btn-sm btn-danger" id="btn-delete-group">🗑️ ${esc(t("group_delete"))}</button>`
+                    ? `<button type="button" class="btn btn-sm btn-danger" id="btn-delete-group">${icon("trash", 13)} ${esc(t("group_delete"))}</button>`
                     : ""
                 }
               </div>
@@ -86,8 +87,8 @@ function bindGroupControls(container, activeGroup) {
     openModal(
       `
       <div class="row-between mb-8">
-        <h3 style="margin:0">${esc(t("bookmarks_add_group"))}</h3>
-        <button type="button" class="btn-icon" id="modal-close">✕</button>
+        <h3 style="margin:0;font-size:15px;font-weight:600">${esc(t("bookmarks_add_group"))}</h3>
+        <button type="button" class="btn-icon" id="modal-close" aria-label="Close">${icon("close", 16)}</button>
       </div>
       <input id="new-group-name" class="input mb-8" placeholder="例如：返學、週末逛街" />
       <div class="row" style="justify-content:flex-end">
@@ -117,8 +118,8 @@ function bindGroupControls(container, activeGroup) {
         openModal(
           `
           <div class="row-between mb-8">
-            <h3 style="margin:0">${esc(t("group_rename"))}</h3>
-            <button type="button" class="btn-icon" id="modal-close">✕</button>
+            <h3 style="margin:0;font-size:15px;font-weight:600">${esc(t("group_rename"))}</h3>
+            <button type="button" class="btn-icon" id="modal-close" aria-label="Close">${icon("close", 16)}</button>
           </div>
           <input id="rename-group-input" class="input mb-8" value="${esc(activeGroup.name)}" />
           <div class="row" style="justify-content:flex-end">
@@ -171,8 +172,8 @@ function bindGroupControls(container, activeGroup) {
     openModal(
       `
       <div class="row-between mb-8">
-        <h3 style="margin:0">${esc(t("bookmarks_import"))}</h3>
-        <button type="button" class="btn-icon" id="modal-close">✕</button>
+        <h3 style="margin:0;font-size:15px;font-weight:600">${esc(t("bookmarks_import"))}</h3>
+        <button type="button" class="btn-icon" id="modal-close" aria-label="Close">${icon("close", 16)}</button>
       </div>
       <div class="mb-8">
         <input type="file" id="import-file" accept=".json,application/json" class="input mb-8" />
@@ -218,13 +219,12 @@ async function renderGroupBookmarks(container, group, forceRefresh) {
   if (!listEl) return;
   const items = group?.bookmarks || [];
   if (!items.length) {
-    listEl.innerHTML = `<div class="card empty-state"><div class="big-ico">⭐</div><div>${esc(t("bookmarks_empty_group"))}</div></div>`;
+    listEl.innerHTML = `<div class="card empty-state"><div class="big-ico">${icon("star", 28)}</div><div>${esc(t("bookmarks_empty_group"))}</div></div>`;
     return;
   }
 
   listEl.innerHTML = `<div class="empty-state">${esc(t("loading"))}</div>`;
 
-  // Batch fetch single stop_route bookmarks
   const stopItems = items.filter((b) => b.kind === "stop_route");
   const transferItems = items.filter((b) => b.kind === "transfer");
 
@@ -284,7 +284,7 @@ async function renderGroupBookmarks(container, group, forceRefresh) {
                     ${renderOpBadge(p.operator)}
                     <span class="eta-dest-main">${esc(t("to_dest"))} ${esc(dest)}</span>
                   </div>
-                  <div class="eta-dest-sub">📍 ${esc(sname)}</div>
+                  <div class="eta-dest-sub">${esc(sname)}</div>
                 </div>
               </div>
               <div class="eta-times">
@@ -298,14 +298,13 @@ async function renderGroupBookmarks(container, group, forceRefresh) {
                       : ""
                   }
                 </div>
-                <button type="button" class="btn-icon" data-del-bm="${b.id}" title="Delete">🗑️</button>
+                <button type="button" class="btn-icon" data-del-bm="${b.id}" title="Delete">${icon("trash", 15)}</button>
               </div>
             </div>
           </article>
         `;
       }
 
-      // Multi-leg transfer bookmark card
       const p = b.payload;
       const ev = transferEvalMap.get(b.id);
       const j0 = ev?.journeys?.[0] || null;
@@ -315,12 +314,15 @@ async function renderGroupBookmarks(container, group, forceRefresh) {
 
       let summaryHtml = `<div class="muted">${esc(t("no_eta"))}</div>`;
       if (j0) {
-        const segs = (j0.transfers || [])
+        summaryHtml = (j0.transfers || [])
           .map((tr, i) => {
             const stText = t(`status_${tr.status}`);
-            const waitText = tr.wait_min !== null ? `${t("wait_transfer")} ${tr.wait_min} ${t("min")}` : stText;
+            const waitText =
+              tr.wait_min !== null
+                ? `${tr.estimated ? "約 " : ""}${t("wait_transfer")} ${tr.wait_min} ${t("min")}`
+                : stText;
             return `
-              <div class="tl-wait-box ${esc(tr.status)}" style="margin:6px 0;padding:7px 10px">
+              <div class="tl-wait-box ${esc(tr.status)}" style="margin:6px 0;padding:8px 10px">
                 <div class="row-between">
                   <span class="fw-700 small">${esc(t("leg_n", { n: i + 1 }))} → ${esc(t("leg_n", { n: i + 2 }))}</span>
                   <span class="fw-700">${esc(waitText)} · ${esc(stText)}</span>
@@ -332,19 +334,18 @@ async function renderGroupBookmarks(container, group, forceRefresh) {
             `;
           })
           .join("");
-        summaryHtml = segs;
       }
 
       return `
         <article class="card">
           <div class="row-between mb-8">
             <div>
-              <div class="fw-700">🔀 ${esc(b.title)}</div>
-              <div class="row mt-8" style="margin-top:4px;flex-wrap:wrap">${legBadges}</div>
+              <div class="fw-700 row">${icon("transfer", 14)} <span>${esc(b.title)}</span></div>
+              <div class="row" style="margin-top:6px;flex-wrap:wrap">${legBadges}</div>
             </div>
             <div class="row">
               <button type="button" class="btn btn-sm btn-primary" data-open-transfer="${b.id}">${esc(t("open_in_transfer"))}</button>
-              <button type="button" class="btn-icon" data-del-bm="${b.id}" title="Delete">🗑️</button>
+              <button type="button" class="btn-icon" data-del-bm="${b.id}" title="Delete">${icon("trash", 15)}</button>
             </div>
           </div>
           ${summaryHtml}

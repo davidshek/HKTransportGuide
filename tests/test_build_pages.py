@@ -45,6 +45,22 @@ class TestBuildPages(unittest.TestCase):
             self.assertIn("./js/app.js", html)
             self.assertIn("./manifest.json", html)
 
+            sw = (out_dir / "sw.js").read_text(encoding="utf-8")
+            self.assertIn("hktg-shell-v4", sw)
+            self.assertIn("./js/icons.js", sw)
+            self.assertIn('url.pathname.includes("/static-data/")', sw)
+            self.assertNotIn('fetch(event.request, { cache: "no-store" })', sw)
+
+    def test_no_hardcoded_local_absolute_paths(self):
+        project_root = Path(__file__).resolve().parent.parent
+        for folder in ("backend", "scripts", "frontend", "tests"):
+            for p in (project_root / folder).rglob("*"):
+                if p.is_file() and p.suffix in (".py", ".js", ".html", ".css", ".json"):
+                    if p.name == "test_build_pages.py":
+                        continue
+                    text = p.read_text(encoding="utf-8", errors="ignore")
+                    self.assertNotIn("/Users/", text, f"Hardcoded local path found in {p}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 import { api } from "../api.js";
 import { opLabel, pickLang, t } from "../i18n.js";
+import { icon } from "../icons.js";
 import { persistTransferDraft, state } from "../state.js";
 import {
   esc,
@@ -48,10 +49,10 @@ export async function renderTransfers(container, { forceRefresh = false } = {}) 
   container.innerHTML = `
     <div class="card">
       <div class="row-between mb-8">
-        <div class="fw-700">🔀 ${esc(t("transfer_title"))}</div>
+        <div class="fw-700 row">${icon("transfer", 15)} <span>${esc(t("transfer_title"))}</span></div>
         ${
           readyCount >= 2
-            ? `<button type="button" class="btn btn-sm" id="btn-swap-return">⇄ ${esc(t("swap_return"))}</button>`
+            ? `<button type="button" class="btn btn-sm" id="btn-swap-return">${icon("swap", 14)} ${esc(t("swap_return"))}</button>`
             : ""
         }
       </div>
@@ -70,9 +71,9 @@ export async function renderTransfers(container, { forceRefresh = false } = {}) 
       </div>
 
       <div class="row-between mt-8" style="flex-wrap:wrap;gap:6px">
-        <button type="button" class="btn btn-sm" id="btn-add-leg">${esc(t("add_leg"))}</button>
+        <button type="button" class="btn btn-sm" id="btn-add-leg">${icon("plus", 14)} ${esc(t("add_leg").replace(/^\+\s*/, ""))}</button>
         <button type="button" class="btn btn-primary btn-sm" id="btn-find-overlap">
-          🔎 ${esc(t("auto_transfer_points"))}
+          ${icon("search", 14)} ${esc(t("auto_transfer_points"))}
         </button>
       </div>
     </div>
@@ -111,7 +112,7 @@ function renderLegBuilder(leg, idx, totalLegs) {
         <span class="leg-tag">${esc(t("leg_n", { n: idx + 1 }))}</span>
         <div class="row">
           ${hasRoute ? `<button type="button" class="btn btn-sm" data-clear-leg="${idx}">換路線</button>` : ""}
-          ${totalLegs > 2 ? `<button type="button" class="btn-icon" data-remove-leg="${idx}" title="Remove">✕</button>` : ""}
+          ${totalLegs > 2 ? `<button type="button" class="btn-icon" data-remove-leg="${idx}" title="Remove">${icon("close", 15)}</button>` : ""}
         </div>
       </div>
 
@@ -129,7 +130,7 @@ function renderLegBuilder(leg, idx, totalLegs) {
             ${
               needOriginStop
                 ? `
-                <label class="muted small" style="display:block;margin-bottom:4px">${esc(t("select_board_stop"))}：</label>
+                <label class="muted small" style="display:block;margin-bottom:4px">${esc(t("select_board_stop"))}</label>
                 <select class="select" data-board-stop="${idx}">
                   ${leg.stops
                     .map(
@@ -186,7 +187,6 @@ function bindTransferBuilder(container) {
             newLegs.push(l);
             continue;
           }
-          // Try finding the opposite direction of this route
           const searchRes = await api.search(l.route.route_code, [l.operator]).catch(() => ({ routes: [] }));
           const opp = (searchRes.routes || []).find(
             (r) =>
@@ -327,7 +327,7 @@ function bindTransferBuilder(container) {
         };
       });
     } catch {
-      // ignore
+      box.innerHTML = `<div class="muted mt-8">載入路線資料失敗，請稍後再試</div>`;
     }
   };
 
@@ -463,7 +463,7 @@ function renderCandidatesSection(container) {
         allHaveMatch = false;
         return `
           <div class="card">
-            <div class="fw-700 mb-8">⚠️ ${esc(t("leg_n", { n: segIdx + 1 }))} → ${esc(t("leg_n", { n: segIdx + 2 }))}</div>
+            <div class="fw-700 row mb-8">${icon("alert", 15)} <span>${esc(t("leg_n", { n: segIdx + 1 }))} → ${esc(t("leg_n", { n: segIdx + 2 }))}</span></div>
             <div class="muted">${esc(t("no_overlap_found"))}</div>
           </div>
         `;
@@ -479,10 +479,10 @@ function renderCandidatesSection(container) {
       return `
         <div class="card">
           <div class="row-between mb-8">
-            <div class="fw-700">
-              🎯 ${esc(t("leg_n", { n: segIdx + 1 }))} → ${esc(t("leg_n", { n: segIdx + 2 }))} · ${esc(t("auto_transfer_points"))}
+            <div class="fw-700 small">
+              ${esc(t("leg_n", { n: segIdx + 1 }))} → ${esc(t("leg_n", { n: segIdx + 2 }))} · ${esc(t("auto_transfer_points"))}
             </div>
-            <span class="muted small">≤ ${seg.search_radius_m}m</span>
+            <span class="muted small mono">≤ ${seg.search_radius_m}m</span>
           </div>
 
           <div class="candidate-list">
@@ -495,26 +495,26 @@ function renderCandidatesSection(container) {
                   <div class="candidate-card ${ci === selIdx ? "selected" : ""}" data-seg="${segIdx}" data-cand="${ci}">
                     <div style="min-width:0">
                       <div class="fw-700 small">
-                        ${c.exact_overlap ? `<span class="op-badge op-GMB" style="margin-right:4px">${esc(t("exact_overlap"))}</span>` : ""}
+                        ${c.exact_overlap ? `<span class="op-badge op-GMB" style="margin-right:5px">${esc(t("exact_overlap"))}</span>` : ""}
                         ${esc(aName)} ${aName !== bName ? `→ ${esc(bName)}` : ""}
                       </div>
                       <div class="muted mono">
                         ${esc(t("walk_dist"))} ${c.walk_distance_m}m (~${c.estimated_walk_min}${esc(t("min_short"))})
                       </div>
                     </div>
-                    <span>${ci === selIdx ? "✅" : "○"}</span>
+                    <span style="color:${ci === selIdx ? "var(--accent)" : "var(--border-strong)"}">${ci === selIdx ? icon("check", 16) : ""}</span>
                   </div>
                 `;
               })
               .join("")}
           </div>
 
-          <div class="row-between mt-8" style="flex-wrap:wrap;gap:8px;padding-top:8px;border-top:1px solid var(--border)">
+          <div class="row-between mt-8" style="flex-wrap:wrap;gap:8px;padding-top:10px;border-top:1px solid var(--border)">
             ${
               showRideStepper
                 ? `
                 <div class="row">
-                  <span class="small muted">${esc(t("est_ride"))}${fromMem ? ` · 💾` : ""}</span>
+                  <span class="small muted">${esc(t("est_ride"))}${fromMem ? ` · ${esc(t("ride_remembered"))}` : ""}</span>
                   <div class="stepper">
                     <button type="button" data-ride-delta="-1" data-seg="${segIdx}">−</button>
                     <span>${rideMin}${esc(t("min_short"))}</span>
@@ -522,7 +522,7 @@ function renderCandidatesSection(container) {
                   </div>
                 </div>
               `
-                : `<span class="small muted">🚌 已在車上：直接使用落車站實時 ETA</span>`
+                : `<span class="small muted">已在車上：直接使用落車站實時 ETA</span>`
             }
             <div class="row">
               <span class="small muted">${esc(t("est_walk"))}</span>
@@ -574,7 +574,6 @@ function renderCandidatesSection(container) {
       leg.ride_min = nextVal;
       leg._rideTouched = true;
       leg._rideFromMemory = true;
-      // Persist user override for this exact route segment
       const seg = tr.candidates?.segments?.[sIdx];
       const chosen = seg?.candidates?.[tr.selectedPairs[sIdx] ?? 0];
       if (chosen) {
@@ -688,7 +687,7 @@ function renderEvaluationSection(container) {
   if (!journeys.length) {
     resWrap.innerHTML = `
       <div class="card empty-state">
-        <div class="big-ico">⏱️</div>
+        <div class="big-ico">${icon("clock", 28)}</div>
         <div>第 1 程目前未有實時班次資料（可能非服務時間）</div>
       </div>
     `;
@@ -737,7 +736,7 @@ function renderEvaluationSection(container) {
           ${renderRouteBadge(lp.operator, lp.route_code, lp.color)}
           <div>
             <div class="fw-700">${esc(t("to_dest"))} ${esc(dest)}</div>
-            <div class="small mono" style="color:var(--accent);font-weight:700">${esc(timeLineText)}</div>
+            <div class="small mono" style="color:var(--accent);font-weight:600">${esc(timeLineText)}</div>
           </div>
         </div>
         ${
@@ -761,20 +760,20 @@ function renderEvaluationSection(container) {
       let extraNote = "";
       if (segTr.status === "estimated") {
         if (segTr.estimate_source === "live_headway") {
-          extraNote = `<div class="small" style="margin-top:4px;font-weight:600">📊 ${esc(
+          extraNote = `<div class="small" style="margin-top:4px;font-weight:500">${esc(
             t("est_live_headway_hint", { last: formatClock(segTr.last_official_eta_iso), hw: segTr.headway_min })
           )}</div>`;
         } else {
-          extraNote = `<div class="small" style="margin-top:4px;font-weight:600">🕒 ${esc(
+          extraNote = `<div class="small" style="margin-top:4px;font-weight:500">${esc(
             t("est_official_tt_hint", { hw: segTr.headway_min })
           )}</div>`;
         }
       } else if (segTr.status === "after_last_bus") {
-        extraNote = `<div class="small" style="margin-top:4px;font-weight:600">🌙 ${esc(
+        extraNote = `<div class="small" style="margin-top:4px;font-weight:500">${esc(
           t("after_last_bus_hint", { last_bus: segTr.last_bus || "-" })
         )}</div>`;
       } else if (segTr.status === "no_eta" && segTr.last_official_eta_iso) {
-        extraNote = `<div class="small" style="margin-top:4px">ℹ️ 官方最遠預報至 ${formatClock(segTr.last_official_eta_iso)}</div>`;
+        extraNote = `<div class="small" style="margin-top:4px">官方最遠預報至 ${formatClock(segTr.last_official_eta_iso)}</div>`;
       }
 
       timelineHtml += `
@@ -783,20 +782,21 @@ function renderEvaluationSection(container) {
             <span class="wait-big">${esc(waitHeadline)}</span>
             <span class="fw-700 small">${esc(stLabel)}</span>
           </div>
-          <div class="small mono" style="margin-top:4px">
-            🚶 ${esc(t("walk_dist"))} ${segTr.walk_min}${esc(t("min_short"))} (${segTr.walk_distance_m ?? "-"}m) · 抵達下站 ${formatClock(
+          <div class="small mono row" style="margin-top:4px;gap:5px;flex-wrap:wrap">
+            ${icon("walk", 13)}
+            <span>${esc(t("walk_dist"))} ${segTr.walk_min}${esc(t("min_short"))} (${segTr.walk_distance_m ?? "-"}m) · 抵達下站 ${formatClock(
         segTr.ready_iso
-      )}${segTr.caught_eta_iso ? ` → ${segTr.estimated ? "推算班次" : "接駁班次"} ${formatClock(segTr.caught_eta_iso)}` : ""}
+      )}${segTr.caught_eta_iso ? ` → ${segTr.estimated ? "推算班次" : "接駁班次"} ${formatClock(segTr.caught_eta_iso)}` : ""}</span>
           </div>
           ${extraNote}
           ${
             segTr.missed_by_min
-              ? `<div class="small" style="margin-top:2px;opacity:0.9">⚡ ${esc(t("missed_hint", { m: segTr.missed_by_min }))}</div>`
+              ? `<div class="small" style="margin-top:3px;opacity:0.9">${esc(t("missed_hint", { m: segTr.missed_by_min }))}</div>`
               : ""
           }
           ${
             segTr.backup_wait_min !== null && segTr.backup_wait_min !== undefined
-              ? `<div class="small" style="margin-top:2px;opacity:0.85">🔄 ${esc(t("backup_hint", { m: segTr.backup_wait_min }))}</div>`
+              ? `<div class="small" style="margin-top:2px;opacity:0.85">${esc(t("backup_hint", { m: segTr.backup_wait_min }))}</div>`
               : ""
           }
         </div>
@@ -809,8 +809,9 @@ function renderEvaluationSection(container) {
   resWrap.innerHTML = `
     <div class="card">
       <div class="row-between mb-8" style="flex-wrap:wrap;gap:6px">
-        <div class="fw-700">
-          ⏱️ ${esc(t("total_wait"))}：
+        <div class="fw-700 row">
+          ${icon("clock", 15)}
+          <span>${esc(t("total_wait"))}：</span>
           <span class="mono" style="color:var(--accent)">
             ${
               j.total_transfer_wait_min !== null
@@ -819,7 +820,7 @@ function renderEvaluationSection(container) {
             }
           </span>
         </div>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-save-transfer">⭐ ${esc(t("save_transfer"))}</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-save-transfer">${icon("star", 14)} ${esc(t("save_transfer"))}</button>
       </div>
 
       <div class="chip-row">${optionPills}</div>

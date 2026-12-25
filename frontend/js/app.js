@@ -1,5 +1,6 @@
 import { api } from "./api.js";
 import { t } from "./i18n.js";
+import { icon } from "./icons.js";
 import { persistTransferDraft, savePref, state } from "./state.js";
 import { renderBookmarks } from "./views/bookmarks.js";
 import { renderNearby } from "./views/nearby.js";
@@ -17,9 +18,9 @@ const btnTheme = document.getElementById("btn-theme");
 
 function applyTheme() {
   document.documentElement.setAttribute("data-theme", state.theme);
-  btnTheme.textContent = state.theme === "dark" ? "☀️" : "🌙";
+  btnTheme.innerHTML = icon(state.theme === "dark" ? "sun" : "moon", 14);
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", state.theme === "dark" ? "#090e1a" : "#0f172a");
+  if (meta) meta.setAttribute("content", state.theme === "dark" ? "#111110" : "#f7f6f2");
 }
 
 function applyLangChrome() {

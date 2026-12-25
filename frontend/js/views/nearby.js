@@ -1,5 +1,6 @@
 import { api } from "../api.js";
 import { opLabel, pickLang, t } from "../i18n.js";
+import { icon } from "../icons.js";
 import { PRESET_LOCATIONS, savePref, state } from "../state.js";
 import {
   esc,
@@ -55,21 +56,21 @@ export async function renderNearby(container, { forceRefresh = false, preserveMa
     container.innerHTML = `
       <div class="card">
         <div class="row-between mb-8">
-          <div>
-            <div class="fw-700" id="nearby-loc-title">📍 ${esc(locName)}</div>
+          <div style="min-width:0">
+            <div class="fw-700 row" style="gap:6px" id="nearby-loc-title">${icon("pin", 15)} <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(locName)}</span></div>
             <div class="muted mono" id="nearby-loc-coords">${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}</div>
           </div>
-          <div class="row">
-            <button type="button" class="btn btn-sm" id="btn-gps">🎯 ${esc(t("use_gps"))}</button>
+          <div class="row" style="flex-shrink:0">
+            <button type="button" class="btn btn-sm" id="btn-gps">${icon("gps", 14)} ${esc(t("use_gps"))}</button>
             <button type="button" class="btn btn-sm ${state.showMap ? "btn-primary" : ""}" id="btn-toggle-map">
-              🗺️ ${esc(state.showMap ? t("map_hide") : t("map_show"))}
+              ${icon("map", 14)} ${esc(state.showMap ? t("map_hide") : t("map_show"))}
             </button>
           </div>
         </div>
 
         <div class="row mb-8">
           <input id="nearby-place-input" class="input" placeholder="${esc(t("place_placeholder"))}" />
-          <button type="button" class="btn btn-sm" id="btn-place-go">🔍</button>
+          <button type="button" class="btn btn-sm" id="btn-place-go" aria-label="Search">${icon("search", 15)}</button>
         </div>
         <div id="nearby-place-results"></div>
 
@@ -109,7 +110,7 @@ export async function renderNearby(container, { forceRefresh = false, preserveMa
             <div id="nearby-mini-map" class="mini-map-wrap"></div>
             <div class="map-crosshair" aria-hidden="true"></div>
             <button type="button" id="btn-search-map-area" class="map-search-area-btn hidden">
-              🔍 ${esc(t("search_this_area"))}
+              ${icon("search", 14)} ${esc(t("search_this_area"))}
             </button>
             <div class="map-hint-bar">${esc(t("map_tap_hint"))}</div>
           </div>`
@@ -122,7 +123,7 @@ export async function renderNearby(container, { forceRefresh = false, preserveMa
   } else {
     const tEl = container.querySelector("#nearby-loc-title");
     const cEl = container.querySelector("#nearby-loc-coords");
-    if (tEl) tEl.textContent = `📍 ${locName}`;
+    if (tEl) tEl.innerHTML = `${icon("pin", 15)} <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(locName)}</span>`;
     if (cEl) cEl.textContent = `${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}`;
     const list = container.querySelector("#nearby-list");
     if (list) list.innerHTML = `<div class="empty-state">${esc(t("loading"))}</div>`;
@@ -196,7 +197,7 @@ function bindNearbyControls(container) {
             .map(
               (p, i) => `
             <div class="search-option" data-place-i="${i}">
-              <span>📍</span>
+              ${icon("pin", 15)}
               <div>
                 <div class="fw-700 small">${esc(pickLang(p.name_tc, p.name_en))}</div>
                 <div class="muted">${esc(pickLang(p.district_tc, p.district_en))}</div>
@@ -258,7 +259,7 @@ function renderStopList(container, stops) {
   const list = container.querySelector("#nearby-list");
   if (!list) return;
   if (!stops.length) {
-    list.innerHTML = `<div class="card empty-state"><div class="big-ico">🚌</div><div>${esc(t("nearby_empty"))}</div></div>`;
+    list.innerHTML = `<div class="card empty-state"><div class="big-ico">${icon("pin", 28)}</div><div>${esc(t("nearby_empty"))}</div></div>`;
     return;
   }
 
@@ -309,7 +310,7 @@ function renderStopList(container, stops) {
                       stop_name_en: s.name_en,
                       color: r.color || null,
                     })
-                  )}">⭐</button>
+                  )}">${icon("star", 15)}</button>
               </div>
             </div>
           `;
@@ -319,12 +320,12 @@ function renderStopList(container, stops) {
       return `
         <section class="card stop-card" id="${esc(cardId)}">
           <div class="card-header">
-            <div>
+            <div style="min-width:0">
               <div class="row">
                 ${renderOpBadge(s.operator)}
-                <span class="fw-700">${esc(stopName)}</span>
+                <span class="fw-700" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(stopName)}</span>
               </div>
-              <div class="muted mono mt-8" style="margin-top:3px">
+              <div class="muted mono" style="margin-top:3px">
                 ${s.distance_m}m · ${esc(t("walk_approx"))} ${s.walk_min} ${esc(t("min"))}
               </div>
             </div>
@@ -415,16 +416,16 @@ async function renderMiniMap(container, loc, stops, keepView = false) {
 
     L.circle([loc.lat, loc.lng], {
       radius: state.radius,
-      color: "#0284c7",
+      color: "#23415a",
       fillOpacity: 0.08,
       weight: 1.5,
     }).addTo(mapLayerGroup);
 
     L.circleMarker([loc.lat, loc.lng], {
-      radius: 7,
+      radius: 6,
       color: "#ffffff",
       weight: 2,
-      fillColor: "#0284c7",
+      fillColor: "#23415a",
       fillOpacity: 1,
     })
       .addTo(mapLayerGroup)
@@ -434,7 +435,7 @@ async function renderMiniMap(container, loc, stops, keepView = false) {
       if (s.lat == null || s.lng == null) continue;
       const color = routeColor(s.operator);
       const m = L.circleMarker([s.lat, s.lng], {
-        radius: 8,
+        radius: 7,
         color: "#ffffff",
         weight: 2,
         fillColor: color,

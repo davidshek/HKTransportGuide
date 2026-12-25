@@ -1,6 +1,21 @@
 import { api } from "./api.js";
 import { opLabel, pickLang, t } from "./i18n.js";
+import { icon } from "./icons.js";
 import { state } from "./state.js";
+
+// Muted Morandi-calibrated MTR line colors for Japanese editorial palette
+const MORANDI_MTR = {
+  "#007078": "#2c6d73",
+  "#F38B00": "#c78436",
+  "#9A3B26": "#8f493b",
+  "#6B208B": "#6d4282",
+  "#5EB6E4": "#4f8fb0",
+  "#B5BD00": "#8b9132",
+  "#E60012": "#b83b44",
+  "#0075C2": "#2b648a",
+  "#00AB4E": "#2e7d5b",
+  "#F550A6": "#b55d8b",
+};
 
 export function esc(s) {
   return String(s ?? "")
@@ -11,20 +26,22 @@ export function esc(s) {
 }
 
 export function routeColor(operator, customColor) {
-  if (customColor) return customColor;
+  if (customColor) {
+    return MORANDI_MTR[customColor.toUpperCase()] || customColor;
+  }
   switch (operator) {
-    case "KMB": return "#e31837";
-    case "CTB": return "#f5b700";
-    case "GMB": return "#009b4d";
-    case "MTR": return "#0075c2";
-    case "LRT": return "#c88a04";
-    case "MTR_BUS": return "#1d4ed8";
-    default: return "#334155";
+    case "KMB": return "#b83b44";
+    case "CTB": return "#cfa343";
+    case "GMB": return "#2e7d5b";
+    case "MTR": return "#2b648a";
+    case "LRT": return "#a67c37";
+    case "MTR_BUS": return "#355c8c";
+    default: return "#4b4944";
   }
 }
 
 export function routeTextColor(operator, customColor) {
-  if (operator === "CTB" && !customColor) return "#162447";
+  if (operator === "CTB" && !customColor) return "#1d273b";
   return "#ffffff";
 }
 
@@ -95,8 +112,8 @@ export async function openBookmarkPicker({ kind, title, payload }) {
     .map(
       (g) =>
         `<button type="button" class="btn" style="width:100%;justify-content:space-between;margin-bottom:6px" data-gid="${g.id}">
-          <span>📁 ${esc(g.name)}</span>
-          <span class="muted">${(g.bookmarks || []).length}</span>
+          <span class="row">${icon("folder", 15)} <span>${esc(g.name)}</span></span>
+          <span class="muted mono">${(g.bookmarks || []).length}</span>
         </button>`
     )
     .join("");
@@ -104,8 +121,8 @@ export async function openBookmarkPicker({ kind, title, payload }) {
   openModal(
     `
     <div class="row-between mb-8">
-      <h3 style="margin:0">${esc(t("choose_group"))}</h3>
-      <button type="button" class="btn-icon" id="modal-close">✕</button>
+      <h3 style="margin:0;font-size:15px;font-weight:600">${esc(t("choose_group"))}</h3>
+      <button type="button" class="btn-icon" id="modal-close" aria-label="Close">${icon("close", 16)}</button>
     </div>
     <div class="mb-8">
       <input id="bm-title-input" class="input" value="${esc(title)}" />
@@ -154,8 +171,8 @@ function renderTimetableHtml(operator, tt) {
   const fareBanner =
     tt.full_fare != null
       ? `<div class="tt-card row-between">
-           <span class="fw-700 small">💰 ${esc(t("full_fare"))}</span>
-           <span class="fw-700 mono" style="color:var(--accent)">HK$ ${Number(tt.full_fare).toFixed(1)}</span>
+           <span class="fw-700 small">${esc(t("full_fare"))}</span>
+           <span class="fw-700 mono" style="color:var(--text)">HK$ ${Number(tt.full_fare).toFixed(1)}</span>
          </div>`
       : "";
 
@@ -184,7 +201,7 @@ function renderTimetableHtml(operator, tt) {
 
       const depsHtml = (day.departures || []).length
         ? `<div class="mt-8">
-             <div class="muted small mb-8">${esc(t("fixed_departures"))}：</div>
+             <div class="muted small mb-8">${esc(t("fixed_departures"))}</div>
              <div class="row-wrap">${day.departures.map((d) => `<span class="eta-sub-pill mono">${esc(d)}</span>`).join("")}</div>
            </div>`
         : "";
@@ -192,7 +209,7 @@ function renderTimetableHtml(operator, tt) {
       return `
         <div class="tt-card">
           <div class="row-between mb-8">
-            <span class="fw-700">${isToday ? "📌 " : ""}${esc(t(`day_${dk}`))}</span>
+            <span class="fw-700 small">${isToday ? `<span style="color:var(--accent)">● </span>` : ""}${esc(t(`day_${dk}`))}</span>
             <span class="muted mono">${esc(t("first_bus"))} ${esc(day.first || "-")} · ${esc(t("last_bus"))} ${esc(day.last || "-")}</span>
           </div>
           ${periodsHtml}
@@ -202,15 +219,15 @@ function renderTimetableHtml(operator, tt) {
     })
     .join("");
 
-  return `${fareBanner}${dayCards}<div class="muted small" style="text-align:center;margin-top:6px">${esc(t("tt_source"))}</div>`;
+  return `${fareBanner}${dayCards}<div class="muted small" style="text-align:center;margin-top:8px">${esc(t("tt_source"))}</div>`;
 }
 
 export async function openRouteDetailModal(operator, routeKey, highlightStopId = null, initialTab = "stops") {
   openModal(
     `
     <div class="row-between mb-8">
-      <h3 style="margin:0">${esc(t("loading"))}</h3>
-      <button type="button" class="btn-icon" id="modal-close">✕</button>
+      <h3 style="margin:0;font-size:15px;font-weight:600">${esc(t("loading"))}</h3>
+      <button type="button" class="btn-icon" id="modal-close" aria-label="Close">${icon("close", 16)}</button>
     </div>
     `,
     (sheet) => {
@@ -232,7 +249,6 @@ export async function openRouteDetailModal(operator, routeKey, highlightStopId =
     const orig = pickLang(route.orig_tc, route.orig_en);
     const color = route.extra?.color || null;
 
-    // Find opposite direction sibling route if available
     const oppRoute = (searchSiblings.routes || []).find(
       (r) =>
         r.operator === operator &&
@@ -245,7 +261,7 @@ export async function openRouteDetailModal(operator, routeKey, highlightStopId =
       stops
         .map(
           (s) => `
-      <div class="eta-row" data-stop-id="${esc(s.stop_id)}" style="${s.stop_id === highlightStopId ? "background:var(--accent-soft);padding-left:6px;padding-right:6px;border-radius:8px;" : ""}">
+      <div class="eta-row" data-stop-id="${esc(s.stop_id)}" style="${s.stop_id === highlightStopId ? "background:var(--accent-soft);padding-left:8px;padding-right:8px;border-radius:6px;" : ""}">
         <div class="eta-route-info" data-load-stop-eta="${esc(s.stop_id)}">
           <span class="muted mono" style="min-width:24px">${s.seq}.</span>
           <div class="eta-dest">
@@ -253,7 +269,7 @@ export async function openRouteDetailModal(operator, routeKey, highlightStopId =
             <div class="eta-dest-sub" id="modal-eta-${esc(s.stop_id)}">${state.lang === "en" ? "Tap to check ETA" : "點擊查看實時到站"}</div>
           </div>
         </div>
-        <button type="button" class="btn-icon" data-bm-stop="${esc(s.stop_id)}" data-bm-name-tc="${esc(s.name_tc)}" data-bm-name-en="${esc(s.name_en)}" title="Bookmark">⭐</button>
+        <button type="button" class="btn-icon" data-bm-stop="${esc(s.stop_id)}" data-bm-name-tc="${esc(s.name_tc)}" data-bm-name-en="${esc(s.name_en)}" title="Bookmark">${icon("star", 15)}</button>
       </div>
     `
         )
@@ -265,29 +281,29 @@ export async function openRouteDetailModal(operator, routeKey, highlightStopId =
       openModal(
         `
         <div class="row-between mb-8">
-          <div class="row">
+          <div class="row" style="min-width:0">
             ${renderOpBadge(operator)}
             ${renderRouteBadge(operator, route.route_code, color)}
-            <div>
-              <div class="fw-700">${esc(t("to_dest"))} ${esc(dest)}</div>
-              <div class="muted">${esc(orig)} → ${esc(dest)}</div>
+            <div style="min-width:0">
+              <div class="fw-700" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(t("to_dest"))} ${esc(dest)}</div>
+              <div class="muted" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(orig)} → ${esc(dest)}</div>
             </div>
           </div>
-          <button type="button" class="btn-icon" id="modal-close">✕</button>
+          <button type="button" class="btn-icon" id="modal-close" aria-label="Close">${icon("close", 16)}</button>
         </div>
 
         <div class="row-wrap mb-8">
-          <button type="button" class="btn btn-primary btn-sm" id="btn-start-transfer">🔀 ${esc(t("use_for_transfer"))}</button>
-          ${oppRoute ? `<button type="button" class="btn btn-sm" id="btn-flip-dir">⇄ ${esc(t("flip_direction"))}</button>` : ""}
-          ${activeTab === "stops" ? `<button type="button" class="btn btn-sm" id="btn-load-all-etas">⚡ ${esc(t("load_all_etas"))}</button>` : ""}
+          <button type="button" class="btn btn-primary btn-sm" id="btn-start-transfer">${icon("transfer", 14)} ${esc(t("use_for_transfer"))}</button>
+          ${oppRoute ? `<button type="button" class="btn btn-sm" id="btn-flip-dir">${icon("swap", 14)} ${esc(t("flip_direction"))}</button>` : ""}
+          ${activeTab === "stops" ? `<button type="button" class="btn btn-sm" id="btn-load-all-etas">${icon("bolt", 14)} ${esc(t("load_all_etas"))}</button>` : ""}
         </div>
 
         <div class="modal-tabs">
           <button type="button" class="modal-tab-btn ${activeTab === "stops" ? "active" : ""}" data-rtab="stops">
-            📍 ${esc(t("route_tab_stops"))} (${stops.length})
+            ${icon("pin", 14)} ${esc(t("route_tab_stops"))} (${stops.length})
           </button>
           <button type="button" class="modal-tab-btn ${activeTab === "timetable" ? "active" : ""}" data-rtab="timetable">
-            🕒 ${esc(t("route_tab_timetable"))}
+            ${icon("clock", 14)} ${esc(t("route_tab_timetable"))}
           </button>
         </div>
 
@@ -330,7 +346,7 @@ export async function openRouteDetailModal(operator, routeKey, highlightStopId =
               .map((e) => {
                 const m = e.eta_min === null ? t("no_eta") : e.eta_min <= 0 ? t("arriving") : `${e.eta_min} ${t("min")}`;
                 const plat = e.platform ? ` (${t("platform")} ${e.platform})` : "";
-                return `<span class="eta-sub-pill" style="margin-right:4px;color:var(--accent);font-weight:700">${esc(m)}${esc(plat)}</span>`;
+                return `<span class="eta-sub-pill" style="margin-right:4px;color:var(--text);font-weight:600">${esc(m)}${esc(plat)}</span>`;
               })
               .join("");
           };
@@ -339,7 +355,7 @@ export async function openRouteDetailModal(operator, routeKey, highlightStopId =
           if (loadAllBtn) {
             loadAllBtn.onclick = async () => {
               loadAllBtn.disabled = true;
-              loadAllBtn.textContent = `⏳ ${t("loading")}`;
+              loadAllBtn.innerHTML = `${icon("refresh", 14)} ${esc(t("loading"))}`;
               try {
                 const allRes = await api.routeAllEtas(operator, res.route_key, true);
                 const byStop = allRes.by_stop || {};
@@ -351,7 +367,7 @@ export async function openRouteDetailModal(operator, routeKey, highlightStopId =
                 showToast(err.message);
               } finally {
                 loadAllBtn.disabled = false;
-                loadAllBtn.textContent = `⚡ ${t("load_all_etas")}`;
+                loadAllBtn.innerHTML = `${icon("bolt", 14)} ${esc(t("load_all_etas"))}`;
               }
             };
           }

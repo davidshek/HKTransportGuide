@@ -1,5 +1,6 @@
 import { api } from "../api.js";
 import { opLabel, pickLang, t } from "../i18n.js";
+import { icon } from "../icons.js";
 import { savePref, state } from "../state.js";
 import {
   esc,
@@ -57,10 +58,10 @@ export function renderSearch(container) {
 function renderEmptyHints(container) {
   const wrap = container.querySelector("#search-results-wrap");
   if (!wrap) return;
-  const quickTerms = ["271", "1A", "969", "TWL", "EAL", "507", "K51", "20A", "中環", "旺角"];
+  const quickTerms = ["33B", "98", "271", "969", "TWL", "EAL", "507", "K51", "20A", "觀塘", "旺角"];
   wrap.innerHTML = `
     <div class="card">
-      <div class="section-title">熱門快速搜尋</div>
+      <div class="section-title">快速搜尋</div>
       <div class="row-wrap">
         ${quickTerms.map((q) => `<button type="button" class="chip" data-quick-q="${esc(q)}">${esc(q)}</button>`).join("")}
       </div>
@@ -116,7 +117,7 @@ async function runSearch(container) {
                       <div class="eta-dest-sub">${esc(orig)} → ${esc(dest)}</div>
                     </div>
                   </div>
-                  <span class="muted">›</span>
+                  <span class="muted">${icon("chevronRight", 15)}</span>
                 </div>
               `;
             })
@@ -144,7 +145,7 @@ async function runSearch(container) {
                   s.lat != null && s.lng != null
                     ? `<button type="button" class="btn btn-sm" data-goto-nearby="${s.lat}|${s.lng}|${esc(s.name_tc)}|${esc(
                         s.name_en
-                      )}">📍 ${esc(t("set_as_location"))}</button>`
+                      )}">${icon("pin", 13)} ${esc(t("set_as_location"))}</button>`
                     : ""
                 }
               </div>

@@ -1,4 +1,4 @@
-const CACHE_NAME = "hktg-shell-v3";
+const CACHE_NAME = "hktg-shell-v4";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -7,6 +7,7 @@ const SHELL_ASSETS = [
   "./icon.svg",
   "./js/app.js",
   "./js/api.js",
+  "./js/icons.js",
   "./js/static_engine.js",
   "./js/i18n.js",
   "./js/state.js",
@@ -34,23 +35,8 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.includes("/api/")) return;
-
-  // Always bypass browser HTTP cache for static transit catalog JSONs so Pages updates take effect immediately
-  if (url.pathname.includes("/static-data/")) {
-    event.respondWith(
-      fetch(event.request, { cache: "no-store" })
-        .then((resp) => {
-          if (resp.ok && event.request.method === "GET") {
-            const clone = resp.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
-          return resp;
-        })
-        .catch(() => caches.match(event.request))
-    );
-    return;
-  }
+  // Never intercept /api/ or /static-data/ (avoids iOS Safari SW fetch/cache bugs; static JSON uses ?v= versioning)
+  if (url.pathname.includes("/api/") || url.pathname.includes("/static-data/")) return;
 
   event.respondWith(
     fetch(event.request)
@@ -61,6 +47,9 @@ self.addEventListener("fetch", (event) => {
         }
         return resp;
       })
-      .catch(() => caches.match(event.request))
+      .catch(async () => {
+        const hit = await caches.match(event.request);
+        return hit || new Response("Offline", { status: 503, statusText: "Offline" });
+      })
   );
 });

@@ -250,7 +250,7 @@ def compute_cascading_journeys(
         parsed = []
         for e in etas:
             dt = _eta_to_dt(e, now)
-            if dt is not None:
+            if dt is not None and (dt - now).total_seconds() >= -30.0:
                 parsed.append((dt, e))
         parsed.sort(key=lambda x: x[0])
         return parsed
@@ -339,7 +339,9 @@ def compute_cascading_journeys(
                     }
                 )
                 ride_k = int(legs[k].get("ride_min") or 0)
-                alight_dt_next = caught_dt + timedelta(minutes=ride_k) if k < len(legs) - 1 else None
+                has_final_alight = bool(legs[k].get("alight_stop_id")) and ride_k > 0
+                should_calc_alight = k < len(legs) - 1 or has_final_alight
+                alight_dt_next = caught_dt + timedelta(minutes=ride_k) if should_calc_alight else None
                 timeline_legs.append(
                     {
                         "leg_index": k,
@@ -353,7 +355,7 @@ def compute_cascading_journeys(
                             if alight_dt_next
                             else None
                         ),
-                        "ride_min": ride_k if k < len(legs) - 1 else None,
+                        "ride_min": ride_k if should_calc_alight else None,
                         "platform": caught_eta.get("platform"),
                         "remark_tc": caught_eta.get("remark_tc", ""),
                         "remark_en": caught_eta.get("remark_en", ""),
@@ -439,7 +441,9 @@ def compute_cascading_journeys(
                     }
                 )
                 ride_k = int(legs[k].get("ride_min") or 0)
-                alight_dt_next = projected_dt + timedelta(minutes=ride_k) if k < len(legs) - 1 else None
+                has_final_alight = bool(legs[k].get("alight_stop_id")) and ride_k > 0
+                should_calc_alight = k < len(legs) - 1 or has_final_alight
+                alight_dt_next = projected_dt + timedelta(minutes=ride_k) if should_calc_alight else None
                 timeline_legs.append(
                     {
                         "leg_index": k,
@@ -453,7 +457,7 @@ def compute_cascading_journeys(
                             if alight_dt_next
                             else None
                         ),
-                        "ride_min": ride_k if k < len(legs) - 1 else None,
+                        "ride_min": ride_k if should_calc_alight else None,
                         "platform": None,
                         "remark_tc": "",
                         "remark_en": "",
@@ -486,12 +490,24 @@ def compute_cascading_journeys(
                 timeline_legs.append(_empty_timeline_leg(k, legs[k]))
                 break
 
+        final_alight_iso = None
+        total_journey_min = None
+        if all_connected and len(timeline_legs) == len(legs):
+            last_leg_info = timeline_legs[-1]
+            if last_leg_info.get("alight_eta_iso"):
+                final_alight_iso = last_leg_info["alight_eta_iso"]
+                final_dt = datetime.fromisoformat(final_alight_iso)
+                ref_start = board_dt_0 if (mode == "before_boarding" and board_dt_0 is not None) else now
+                total_journey_min = max(1, int(round((final_dt - ref_start).total_seconds() / 60.0)))
+
         journeys.append(
             {
                 "option_index": opt_idx,
                 "all_connected": all_connected,
                 "has_estimated": has_estimated,
                 "total_transfer_wait_min": total_wait_min if all_connected else None,
+                "final_alight_eta_iso": final_alight_iso,
+                "total_journey_min": total_journey_min,
                 "legs": timeline_legs,
                 "transfers": transfer_results,
             }

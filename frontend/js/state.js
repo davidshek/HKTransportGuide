@@ -48,16 +48,17 @@ export const state = {
   transfer: loadPref("transfer_draft", {
     mode: "before_boarding",
     legs: [
-      { operator: "", route_key: "", route: null, stops: [], board_stop_id: "", ride_min: 12 },
-      { operator: "", route_key: "", route: null, stops: [], board_stop_id: "", ride_min: 10 },
+      { operator: "", route_key: "", route: null, stops: [], board_stop_id: "", alight_stop_id: "", ride_min: 12 },
+      { operator: "", route_key: "", route: null, stops: [], board_stop_id: "", alight_stop_id: "", ride_min: 10 },
     ],
     candidates: null,
     selectedPairs: {},
     walkOverrides: {},
     evaluation: null,
     selectedOptionIdx: 0,
+    setupCollapsed: false,
   }),
-  countdown: 30,
+  countdown: 60,
 };
 
 export function persistTransferDraft() {
@@ -68,7 +69,8 @@ export function persistTransferDraft() {
       route_key: l.route_key,
       route: l.route,
       stops: [],
-      board_stop_id: l.board_stop_id,
+      board_stop_id: l.board_stop_id || "",
+      alight_stop_id: l.alight_stop_id || "",
       ride_min: l.ride_min,
     })),
     candidates: null,
@@ -76,5 +78,6 @@ export function persistTransferDraft() {
     walkOverrides: state.transfer.walkOverrides,
     evaluation: null,
     selectedOptionIdx: 0,
+    setupCollapsed: Boolean(state.transfer.setupCollapsed),
   });
 }

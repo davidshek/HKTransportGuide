@@ -319,18 +319,20 @@ async function ensureCatalog() {
 
 // ---------- Direct Official CORS API Fetchers ----------
 async function fetchJson(url, opts = {}) {
-  const res = await fetch(url, opts);
+  const res = await fetch(url, { cache: "no-store", ...opts });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
 function parseIsoEta(str) {
-  if (!str) return { eta_iso: null, eta_min: null };
+  if (!str) return { eta_iso: null, eta_min: null, expired: false };
   const normalized = str.includes("T") ? str : `${str.replace(" ", "T")}+08:00`;
   const d = new Date(normalized);
-  if (Number.isNaN(d.getTime())) return { eta_iso: null, eta_min: null };
-  const diffMin = Math.max(0, Math.round((d.getTime() - Date.now()) / 60000));
-  return { eta_iso: d.toISOString(), eta_min: diffMin };
+  if (Number.isNaN(d.getTime())) return { eta_iso: null, eta_min: null, expired: false };
+  const rawDiffMs = d.getTime() - Date.now();
+  if (rawDiffMs < -30000) return { eta_iso: null, eta_min: null, expired: true };
+  const diffMin = Math.max(0, Math.round(rawDiffMs / 60000));
+  return { eta_iso: d.toISOString(), eta_min: diffMin, expired: false };
 }
 
 function parseLrtMin(en, ch) {
@@ -371,28 +373,31 @@ async function fetchStopEtas(op, stopId, bypassCache = false) {
   try {
     if (op === "KMB") {
       const res = await fetchJson(`https://data.etabus.gov.hk/v1/transport/kmb/stop-eta/${encodeURIComponent(stopId)}`);
-      out = (res.data || []).map((it) => {
-        const { eta_iso, eta_min } = parseIsoEta(it.eta);
-        const dir = String(it.dir || "O").toUpperCase();
-        const st = String(it.service_type || "1");
-        return {
-          operator: "KMB",
-          route_code: String(it.route || ""),
-          route_key: `${it.route}:${dir}:${st}`,
-          direction: dir,
-          stop_id: stopId,
-          dest_tc: it.dest_tc || "",
-          dest_en: it.dest_en || "",
-          eta_iso,
-          eta_min,
-          platform: null,
-          train_length: null,
-          remark_tc: it.rmk_tc || "",
-          remark_en: it.rmk_en || "",
-          seq: Number(it.eta_seq || 1),
-          color: null,
-        };
-      });
+      out = (res.data || [])
+        .map((it) => {
+          const { eta_iso, eta_min, expired } = parseIsoEta(it.eta);
+          if (expired) return null;
+          const dir = String(it.dir || "O").toUpperCase();
+          const st = String(it.service_type || "1");
+          return {
+            operator: "KMB",
+            route_code: String(it.route || ""),
+            route_key: `${it.route}:${dir}:${st}`,
+            direction: dir,
+            stop_id: stopId,
+            dest_tc: it.dest_tc || "",
+            dest_en: it.dest_en || "",
+            eta_iso,
+            eta_min,
+            platform: null,
+            train_length: null,
+            remark_tc: it.rmk_tc || "",
+            remark_en: it.rmk_en || "",
+            seq: Number(it.eta_seq || 1),
+            color: null,
+          };
+        })
+        .filter(Boolean);
     } else if (op === "CTB") {
       const routes = catalog.stopRoutesByOp.CTB.get(stopId) || [];
       const codes = [...new Set(routes.map((r) => r.route_code))].slice(0, 14);
@@ -473,7 +478,8 @@ async function fetchRouteStopEtas(op, routeKey, stopId, bypassCache = false, ign
       out = (res.data || [])
         .filter((it) => !dir || String(it.dir || "").toUpperCase() === dir.toUpperCase())
         .map((it) => {
-          const { eta_iso, eta_min } = parseIsoEta(it.eta);
+          const { eta_iso, eta_min, expired } = parseIsoEta(it.eta);
+          if (expired) return null;
           return {
             operator: "KMB",
             route_code: rc,
@@ -491,7 +497,8 @@ async function fetchRouteStopEtas(op, routeKey, stopId, bypassCache = false, ign
             seq: Number(it.eta_seq || 1),
             color: null,
           };
-        });
+        })
+        .filter(Boolean);
     } else if (op === "CTB") {
       const [rc, dir] = route ? [route.route_code, route.direction] : routeKey.split(":");
       const res = await fetchJson(
@@ -500,7 +507,8 @@ async function fetchRouteStopEtas(op, routeKey, stopId, bypassCache = false, ign
       out = (res.data || [])
         .filter((it) => ignoreDirFilter || !dir || !it.dir || String(it.dir).toUpperCase() === dir.toUpperCase())
         .map((it) => {
-          const { eta_iso, eta_min } = parseIsoEta(it.eta);
+          const { eta_iso, eta_min, expired } = parseIsoEta(it.eta);
+          if (expired) return null;
           const itemDir = String(it.dir || dir || "O").toUpperCase();
           return {
             operator: "CTB",
@@ -519,7 +527,8 @@ async function fetchRouteStopEtas(op, routeKey, stopId, bypassCache = false, ign
             seq: Number(it.eta_seq || 1),
             color: null,
           };
-        });
+        })
+        .filter(Boolean);
     } else if (op === "GMB") {
       const sids = catalog.routeStopsByOp.GMB.get(routeKey) || [];
       const stopSeq = sids.indexOf(String(stopId)) + 1;
@@ -1271,7 +1280,7 @@ export const staticApi = {
       list
         .map((e) => {
           const ms = e.eta_iso ? Date.parse(e.eta_iso) : e.eta_min != null ? nowMs + e.eta_min * 60000 : NaN;
-          return Number.isNaN(ms) ? null : { ms, eta: e };
+          return Number.isNaN(ms) || ms < nowMs - 30000 ? null : { ms, eta: e };
         })
         .filter(Boolean)
         .sort((a, b) => a.ms - b.ms)
@@ -1344,7 +1353,9 @@ export const staticApi = {
           });
 
           const rideK = Number(legs[k].ride_min || 0);
-          const alightNextMs = k < legs.length - 1 ? caught.ms + rideK * 60000 : null;
+          const hasFinalAlight = Boolean(legs[k].alight_stop_id) && rideK > 0;
+          const shouldCalcAlight = k < legs.length - 1 || hasFinalAlight;
+          const alightNextMs = shouldCalcAlight ? caught.ms + rideK * 60000 : null;
           timelineLegs.push({
             leg_index: k,
             operator: legs[k].operator,
@@ -1353,7 +1364,7 @@ export const staticApi = {
             board_in_min: Math.max(0, Math.round((caught.ms - nowMs) / 60000)),
             alight_eta_iso: alightNextMs ? new Date(alightNextMs).toISOString() : null,
             alight_in_min: alightNextMs ? Math.max(0, Math.round((alightNextMs - nowMs) / 60000)) : null,
-            ride_min: k < legs.length - 1 ? rideK : null,
+            ride_min: shouldCalcAlight ? rideK : null,
             platform: caught.eta.platform || null,
             remark_tc: caught.eta.remark_tc || "",
             remark_en: caught.eta.remark_en || "",
@@ -1458,7 +1469,9 @@ export const staticApi = {
             last_bus: schedInfo.last_bus,
           });
           const rideK = Number(legs[k].ride_min || 0);
-          const alightNextMs = k < legs.length - 1 ? projMs + rideK * 60000 : null;
+          const hasFinalAlight = Boolean(legs[k].alight_stop_id) && rideK > 0;
+          const shouldCalcAlight = k < legs.length - 1 || hasFinalAlight;
+          const alightNextMs = shouldCalcAlight ? projMs + rideK * 60000 : null;
           timelineLegs.push({
             leg_index: k,
             operator: legs[k].operator,
@@ -1467,7 +1480,7 @@ export const staticApi = {
             board_in_min: Math.max(0, Math.round((projMs - nowMs) / 60000)),
             alight_eta_iso: alightNextMs ? new Date(alightNextMs).toISOString() : null,
             alight_in_min: alightNextMs ? Math.max(0, Math.round((alightNextMs - nowMs) / 60000)) : null,
-            ride_min: k < legs.length - 1 ? rideK : null,
+            ride_min: shouldCalcAlight ? rideK : null,
             platform: null,
             remark_tc: "",
             remark_en: "",
@@ -1512,11 +1525,27 @@ export const staticApi = {
         }
       }
 
+      let finalAlightIso = null;
+      let totalJourneyMin = null;
+      if (allConnected && timelineLegs.length === legs.length) {
+        const lastInfo = timelineLegs[timelineLegs.length - 1];
+        if (lastInfo?.alight_eta_iso) {
+          finalAlightIso = lastInfo.alight_eta_iso;
+          const finalMs = Date.parse(finalAlightIso);
+          const refStartMs = mode === "before_boarding" && board0Ms ? board0Ms : nowMs;
+          if (!Number.isNaN(finalMs)) {
+            totalJourneyMin = Math.max(1, Math.round((finalMs - refStartMs) / 60000));
+          }
+        }
+      }
+
       return {
         option_index: optIdx,
         all_connected: allConnected,
         has_estimated: hasEstimated,
         total_transfer_wait_min: allConnected ? totalWait : null,
+        final_alight_eta_iso: finalAlightIso,
+        total_journey_min: totalJourneyMin,
         legs: timelineLegs,
         transfers: transferResults,
       };

@@ -127,6 +127,10 @@ class TestTransferEngine(unittest.TestCase):
         self.assertEqual(j0["transfers"][1]["status"], "smooth")
         self.assertEqual(j0["transfers"][1]["backup_eta_iso"], (REF_NOW + timedelta(minutes=60)).isoformat())
         self.assertEqual(j0["legs"][2]["board_eta_iso"], (REF_NOW + timedelta(minutes=50)).isoformat())
+        # Final leg has alight_stop_id="C_CWB" and ride_min=8 -> arrives at +58m, total journey = 58 - 3 = 55m
+        self.assertEqual(j0["legs"][2]["alight_eta_iso"], (REF_NOW + timedelta(minutes=58)).isoformat())
+        self.assertEqual(j0["final_alight_eta_iso"], (REF_NOW + timedelta(minutes=58)).isoformat())
+        self.assertEqual(j0["total_journey_min"], 55)
         self.assertEqual(j0["total_transfer_wait_min"], 6)
 
     def test_on_board_mode_uses_live_alighting_eta(self):
@@ -147,6 +151,9 @@ class TestTransferEngine(unittest.TestCase):
         self.assertEqual(j0["transfers"][0]["status"], "tight")
         self.assertEqual(j0["transfers"][0]["backup_wait_min"], 8)
         self.assertEqual(j0["transfers"][0]["backup_eta_iso"], (REF_NOW + timedelta(minutes=14)).isoformat())
+        # On-board mode with final leg ride_min=30 -> catches +7m, arrives final at +37m -> total_journey_min=37
+        self.assertEqual(j0["final_alight_eta_iso"], (REF_NOW + timedelta(minutes=37)).isoformat())
+        self.assertEqual(j0["total_journey_min"], 37)
 
     def test_live_headway_projection_beyond_official_eta_window(self):
         # Simulates 33B -> 98 where rider arrives at +83m while 98 only reports +12m, +32m, +52m (20m headway)
@@ -174,6 +181,29 @@ class TestTransferEngine(unittest.TestCase):
         # Projected departures after +52m: +72m, +92m -> catches +92m, wait = 92 - 83 = 9m, backup +112m
         self.assertEqual(tr0["wait_min"], 9)
         self.assertEqual(tr0["backup_eta_iso"], (REF_NOW + timedelta(minutes=112)).isoformat())
+        # No final destination stop specified on leg 2 -> final_alight_eta_iso and total_journey_min are None
+        self.assertIsNone(j0["final_alight_eta_iso"])
+        self.assertIsNone(j0["total_journey_min"])
+
+    def test_filters_departed_stale_etas_older_than_30s(self):
+        legs = [
+            {"operator": "KMB", "route_key": "98:O:1", "board_stop_id": "A", "alight_stop_id": "B", "ride_min": 17},
+            {"operator": "KMB", "route_key": "269C:O:1", "board_stop_id": "C", "alight_stop_id": "D", "ride_min": 35},
+        ]
+        transfers = [{"walk_min": 3, "walk_distance_m": 73}]
+        leg_etas = [
+            # First ETA already departed 2 minutes ago -> must be dropped; next valid is +10m
+            [eta_item("KMB", "98", "98:O:1", "A", -2), eta_item("KMB", "98", "98:O:1", "A", 10)],
+            [eta_item("KMB", "269C", "269C:O:1", "C", 35), eta_item("KMB", "269C", "269C:O:1", "C", 55)],
+        ]
+        res = compute_cascading_journeys(legs, transfers, leg_etas, mode="before_boarding", ref_now=REF_NOW)
+        self.assertEqual(len(res["journeys"]), 1)
+        j0 = res["journeys"][0]
+        self.assertEqual(j0["legs"][0]["board_eta_iso"], (REF_NOW + timedelta(minutes=10)).isoformat())
+        # +10m board + 17m ride + 3m walk = +30m ready -> catches +35m (wait 5m), arrives final at +70m, journey = 60m
+        self.assertEqual(j0["transfers"][0]["wait_min"], 5)
+        self.assertEqual(j0["final_alight_eta_iso"], (REF_NOW + timedelta(minutes=70)).isoformat())
+        self.assertEqual(j0["total_journey_min"], 60)
 
     def test_after_last_bus_warning_from_official_timetable(self):
         late_now = datetime(2026, 12, 25, 23, 30, 0, tzinfo=HK_TZ)

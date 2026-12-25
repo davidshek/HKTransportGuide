@@ -42,6 +42,24 @@ function approxDistM(lat1, lng1, lat2, lng2) {
   return Math.hypot(dLat, dLng);
 }
 
+export async function refreshNearbyInPlace(container) {
+  if (!container.querySelector("#nearby-list")) {
+    await renderNearby(container, { forceRefresh: true });
+    return;
+  }
+  const loc = state.location;
+  try {
+    const data = await api.nearby(loc.lat, loc.lng, state.radius, state.nearbyOperators, true);
+    state.nearbyData = data;
+    renderStopList(container, data.stops || []);
+    if (state.showMap) {
+      await renderMiniMap(container, loc, data.stops || [], true);
+    }
+  } catch {
+    // Keep existing list on transient silent refresh failure
+  }
+}
+
 export async function renderNearby(container, { forceRefresh = false, preserveMap = false } = {}) {
   const loc = state.location;
   const locName = pickLang(loc.name_tc, loc.name_en);

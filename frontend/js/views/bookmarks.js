@@ -14,6 +14,17 @@ import {
   showToast,
 } from "../ui.js";
 
+export async function refreshBookmarksInPlace(container) {
+  if (!container.querySelector("#bookmarks-list")) {
+    await renderBookmarks(container, { forceRefresh: true });
+    return;
+  }
+  const activeGroup = state.bookmarkGroups.find((g) => g.id === state.activeGroupId) || state.bookmarkGroups[0] || null;
+  if (activeGroup) {
+    await renderGroupBookmarks(container, activeGroup, true, { silent: true });
+  }
+}
+
 export async function renderBookmarks(container, { forceRefresh = false } = {}) {
   try {
     const res = await api.listBookmarkGroups();
@@ -214,7 +225,7 @@ function bindGroupControls(container, activeGroup) {
   };
 }
 
-async function renderGroupBookmarks(container, group, forceRefresh) {
+async function renderGroupBookmarks(container, group, forceRefresh, { silent = false } = {}) {
   const listEl = container.querySelector("#bookmarks-list");
   if (!listEl) return;
   const items = group?.bookmarks || [];
@@ -223,7 +234,9 @@ async function renderGroupBookmarks(container, group, forceRefresh) {
     return;
   }
 
-  listEl.innerHTML = `<div class="empty-state">${esc(t("loading"))}</div>`;
+  if (!silent) {
+    listEl.innerHTML = `<div class="empty-state">${esc(t("loading"))}</div>`;
+  }
 
   const stopItems = items.filter((b) => b.kind === "stop_route");
   const transferItems = items.filter((b) => b.kind === "transfer");
@@ -317,23 +330,32 @@ async function renderGroupBookmarks(container, group, forceRefresh) {
         const bmMode = p.mode || "before_boarding";
         const firstIso = bmMode === "on_board" ? j0.legs?.[0]?.alight_eta_iso : j0.legs?.[0]?.board_eta_iso;
         const lastLeg = j0.legs?.[j0.legs.length - 1];
-        const lastIso = lastLeg?.board_eta_iso;
+        const lastIso = j0.final_alight_eta_iso || lastLeg?.board_eta_iso;
+        const hasFinalDest = Boolean(j0.final_alight_eta_iso);
         const startLabel = bmMode === "on_board" ? t("arrive_transfer_short") : t("first_leg_short");
+        const endLabel = hasFinalDest ? t("arrive_dest_short") : t("last_leg_board_short");
         const clockRange = firstIso
           ? lastIso
-            ? `${startLabel} ${formatClock(firstIso)} → ${t("last_leg_board_short")} ${lastLeg.estimated ? "~" : ""}${formatClock(lastIso)}`
+            ? `${startLabel} ${formatClock(firstIso)} → ${endLabel} ${lastLeg?.estimated ? "~" : ""}${formatClock(lastIso)}`
             : `${startLabel} ${formatClock(firstIso)} → ${t("status_no_eta")}`
           : "";
         const totalWaitText =
           j0.total_transfer_wait_min !== null
             ? `${j0.has_estimated ? t("approx_prefix") : ""}${j0.total_transfer_wait_min} ${t("min")}`
             : t("no_eta");
+        const journeyChip =
+          j0.total_journey_min != null
+            ? `<span class="tl-journey-pill mono">${esc(t("total_journey", { m: j0.total_journey_min }))}</span>`
+            : "";
 
         const headerStrip = `
           <div class="bm-transfer-summary">
-            <div class="row-between small">
+            <div class="row-between small" style="flex-wrap:wrap;gap:6px">
               <span class="fw-700 row" style="gap:5px">${icon("clock", 13)} <span>${esc(t("total_wait"))}</span></span>
-              <span class="fw-700 mono" style="color:var(--accent)">${esc(totalWaitText)}</span>
+              <span class="row" style="gap:6px">
+                ${journeyChip}
+                <span class="fw-700 mono" style="color:var(--accent)">${esc(totalWaitText)}</span>
+              </span>
             </div>
             ${clockRange ? `<div class="tl-summary-sub mono">${esc(clockRange)}</div>` : ""}
           </div>

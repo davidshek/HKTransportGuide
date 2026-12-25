@@ -13,7 +13,101 @@ import {
 
 const ALL_OPS = ["KMB", "CTB", "MTR", "GMB", "LRT", "MTR_BUS"];
 const RIDE_MEM_KEY = "hktg_ride_overrides_v1";
+const MODE_DWELL_MIN = { MTR: 0.5, LRT: 0.4, KMB: 0.3, CTB: 0.3, MTR_BUS: 0.3, GMB: 0.2 };
 let searchTimers = {};
+
+function haversineM(lat1, lng1, lat2, lng2) {
+  const R = 6371000;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const p1 = toRad(lat1);
+  const p2 = toRad(lat2);
+  const dp = toRad(lat2 - lat1);
+  const dl = toRad(lng2 - lng1);
+  const a = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+}
+
+function estimateSegmentedRideMin(stopsSegment, operator) {
+  const pts = (stopsSegment || []).filter((s) => s.lat != null && s.lng != null);
+  if (pts.length < 2) return Math.max(1, (stopsSegment || []).length);
+  const op = (operator || "KMB").toUpperCase();
+  const dwell = MODE_DWELL_MIN[op] || 0.3;
+  let totalMin = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = haversineM(pts[i].lat, pts[i].lng, pts[i + 1].lat, pts[i + 1].lng);
+    if (op === "MTR") {
+      totalMin += ((d * 1.08) / 1000 / 45) * 60 + dwell;
+    } else if (op === "LRT") {
+      totalMin += ((d * 1.12) / 1000 / 20) * 60 + dwell;
+    } else {
+      let speed = 18;
+      let winding = 1.24;
+      if (d >= 2000) {
+        speed = 52;
+        winding = 1.14;
+      } else if (d >= 800) {
+        speed = 32;
+        winding = 1.18;
+      }
+      totalMin += ((d * winding) / 1000 / speed) * 60 + dwell;
+    }
+  }
+  return Math.max(1, Math.round(Math.max(1, totalMin - dwell)));
+}
+
+function getLastLegBoardStop() {
+  const tr = state.transfer;
+  const segs = tr.candidates?.segments || [];
+  if (!segs.length) return null;
+  const lastSegIdx = segs.length - 1;
+  const chosen = segs[lastSegIdx]?.candidates?.[tr.selectedPairs[lastSegIdx] ?? 0];
+  return chosen?.board_stop || null;
+}
+
+function applyRideTimeForFinalLeg() {
+  const tr = state.transfer;
+  const lastLeg = tr.legs[tr.legs.length - 1];
+  const boardStop = getLastLegBoardStop();
+  if (!lastLeg || !boardStop) return;
+  if (!lastLeg.alight_stop_id) {
+    lastLeg.ride_min = 0;
+    lastLeg._rideFromMemory = false;
+    return;
+  }
+  const stops = lastLeg.stops || [];
+  const boardObj = stops.find((s) => s.stop_id === boardStop.stop_id) || boardStop;
+  const alightObj = stops.find((s) => s.stop_id === lastLeg.alight_stop_id);
+  if (!alightObj || (boardObj?.seq != null && alightObj.seq <= boardObj.seq)) {
+    lastLeg.alight_stop_id = "";
+    lastLeg.ride_min = 0;
+    lastLeg._rideFromMemory = false;
+    return;
+  }
+  const saved = getSavedRideMin(lastLeg.operator, lastLeg.route_key, boardStop.stop_id, alightObj.stop_id);
+  if (saved !== null) {
+    lastLeg.ride_min = saved;
+    lastLeg._rideFromMemory = true;
+  } else if (!lastLeg._rideTouched || !lastLeg.ride_min) {
+    const segStops = stops.filter((s) => s.seq >= boardObj.seq && s.seq <= alightObj.seq);
+    lastLeg.ride_min = estimateSegmentedRideMin(segStops, lastLeg.operator);
+    lastLeg._rideFromMemory = false;
+  }
+}
+
+export async function refreshTransfersInPlace(container) {
+  const tr = state.transfer;
+  const readyCount = tr.legs.filter((l) => l.operator && l.route_key).length;
+  if (readyCount < 2) return;
+  if (!container.querySelector("#transfer-result-wrap")) {
+    await renderTransfers(container, { forceRefresh: true });
+    return;
+  }
+  if (!tr.candidates) {
+    await fetchAndRenderCandidates(container, true, { silent: true });
+    return;
+  }
+  await runEvaluation(container, true, { silent: true, preserveOption: true });
+}
 
 function loadRideMemory() {
   try {
@@ -42,43 +136,93 @@ function saveRideMin(op, routeKey, boardStopId, alightStopId, minutes) {
   }
 }
 
+function renderCompactSetupBar() {
+  const tr = state.transfer;
+  const validLegs = tr.legs.filter((l) => l.operator && l.route_key && l.route);
+  const badges = validLegs
+    .map((l) => renderRouteBadge(l.operator, l.route.route_code, l.route.extra?.color || null))
+    .join(`<span class="muted">→</span>`);
+
+  const segs = tr.candidates?.segments || [];
+  const stopParts = [];
+  if (segs.length) {
+    const firstCand = segs[0]?.candidates?.[tr.selectedPairs[0] ?? 0];
+    if (firstCand) {
+      stopParts.push(pickLang(firstCand.alight_stop.name_tc, firstCand.alight_stop.name_en));
+    }
+  }
+  const lastLeg = tr.legs[tr.legs.length - 1];
+  if (lastLeg?.alight_stop_id && lastLeg.stops?.length) {
+    const finalStop = lastLeg.stops.find((s) => s.stop_id === lastLeg.alight_stop_id);
+    if (finalStop) {
+      stopParts.push(`→ ${pickLang(finalStop.name_tc, finalStop.name_en)}`);
+    }
+  }
+
+  return `
+    <div class="transfer-compact-bar" id="transfer-compact-bar">
+      <div class="transfer-compact-info">
+        <div class="row" style="flex-wrap:wrap;gap:6px">${badges}</div>
+        ${stopParts.length ? `<div class="transfer-compact-sub">${esc(stopParts.join(" "))}</div>` : ""}
+      </div>
+      <div class="row" style="flex-shrink:0">
+        <button type="button" class="btn-icon" id="btn-swap-return-compact" title="${esc(t("swap_return"))}">${icon("swap", 15)}</button>
+        <button type="button" class="btn btn-sm" id="btn-expand-setup">${icon("chevronDown", 14)} ${esc(t("expand_setup"))}</button>
+      </div>
+    </div>
+  `;
+}
+
 export async function renderTransfers(container, { forceRefresh = false } = {}) {
   const tr = state.transfer;
   const readyCount = tr.legs.filter((l) => l.operator && l.route_key).length;
+  const canCollapse = readyCount >= 2;
+  if (!canCollapse) tr.setupCollapsed = false;
+  const collapsed = canCollapse && Boolean(tr.setupCollapsed);
 
   container.innerHTML = `
-    <div class="card">
-      <div class="row-between mb-8">
-        <div class="fw-700 row">${icon("transfer", 15)} <span>${esc(t("transfer_title"))}</span></div>
-        ${
-          readyCount >= 2
-            ? `<button type="button" class="btn btn-sm" id="btn-swap-return">${icon("swap", 14)} ${esc(t("swap_return"))}</button>`
-            : ""
-        }
+    ${collapsed ? renderCompactSetupBar() : ""}
+    <div id="transfer-setup-wrap" style="${collapsed ? "display:none" : ""}">
+      <div class="card">
+        <div class="row-between mb-8" style="flex-wrap:wrap;gap:6px">
+          <div class="fw-700 row">${icon("transfer", 15)} <span>${esc(t("transfer_title"))}</span></div>
+          <div class="row">
+            ${
+              readyCount >= 2
+                ? `<button type="button" class="btn btn-sm" id="btn-swap-return">${icon("swap", 14)} ${esc(t("swap_return"))}</button>`
+                : ""
+            }
+            ${
+              canCollapse && tr.candidates
+                ? `<button type="button" class="btn btn-sm" id="btn-collapse-setup">${icon("chevronUp", 14)} ${esc(t("collapse_setup"))}</button>`
+                : ""
+            }
+          </div>
+        </div>
+
+        <div class="mode-switch">
+          <button type="button" class="mode-btn ${tr.mode === "before_boarding" ? "active" : ""}" data-mode="before_boarding">
+            ${esc(t("mode_before"))}
+          </button>
+          <button type="button" class="mode-btn ${tr.mode === "on_board" ? "active" : ""}" data-mode="on_board">
+            ${esc(t("mode_onboard"))}
+          </button>
+        </div>
+
+        <div id="transfer-legs-wrap">
+          ${tr.legs.map((leg, idx) => renderLegBuilder(leg, idx, tr.legs.length)).join("")}
+        </div>
+
+        <div class="row-between mt-8" style="flex-wrap:wrap;gap:6px">
+          <button type="button" class="btn btn-sm" id="btn-add-leg">${icon("plus", 14)} ${esc(t("add_leg").replace(/^\+\s*/, ""))}</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-find-overlap">
+            ${icon("search", 14)} ${esc(t("auto_transfer_points"))}
+          </button>
+        </div>
       </div>
 
-      <div class="mode-switch">
-        <button type="button" class="mode-btn ${tr.mode === "before_boarding" ? "active" : ""}" data-mode="before_boarding">
-          ${esc(t("mode_before"))}
-        </button>
-        <button type="button" class="mode-btn ${tr.mode === "on_board" ? "active" : ""}" data-mode="on_board">
-          ${esc(t("mode_onboard"))}
-        </button>
-      </div>
-
-      <div id="transfer-legs-wrap">
-        ${tr.legs.map((leg, idx) => renderLegBuilder(leg, idx, tr.legs.length)).join("")}
-      </div>
-
-      <div class="row-between mt-8" style="flex-wrap:wrap;gap:6px">
-        <button type="button" class="btn btn-sm" id="btn-add-leg">${icon("plus", 14)} ${esc(t("add_leg").replace(/^\+\s*/, ""))}</button>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-find-overlap">
-          ${icon("search", 14)} ${esc(t("auto_transfer_points"))}
-        </button>
-      </div>
+      <div id="transfer-candidates-wrap"></div>
     </div>
-
-    <div id="transfer-candidates-wrap"></div>
     <div id="transfer-result-wrap"></div>
   `;
 
@@ -175,53 +319,75 @@ function bindTransferBuilder(container) {
     };
   });
 
-  const swapBtn = container.querySelector("#btn-swap-return");
-  if (swapBtn) {
-    swapBtn.onclick = async () => {
-      swapBtn.disabled = true;
-      try {
-        const reversed = [...tr.legs].reverse();
-        const newLegs = [];
-        for (const l of reversed) {
-          if (!l.operator || !l.route_key || !l.route) {
-            newLegs.push(l);
-            continue;
-          }
-          const searchRes = await api.search(l.route.route_code, [l.operator]).catch(() => ({ routes: [] }));
-          const opp = (searchRes.routes || []).find(
-            (r) =>
-              r.operator === l.operator &&
-              r.route_code.toUpperCase() === l.route.route_code.toUpperCase() &&
-              r.direction !== l.route.direction
-          );
-          const targetKey = opp ? opp.route_key : l.route_key;
-          const detail = await api.routeStops(l.operator, targetKey);
-          newLegs.push({
-            operator: l.operator,
-            route_key: detail.route_key,
-            route: detail.route,
-            stops: detail.stops || [],
-            board_stop_id: detail.stops?.[0]?.stop_id || "",
-            ride_min: 10,
-            _rideTouched: false,
-            _rideFromMemory: false,
-          });
-        }
-        tr.legs = newLegs;
-        tr.candidates = null;
-        tr.selectedPairs = {};
-        tr.walkOverrides = {};
-        tr.evaluation = null;
-        persistTransferDraft();
-        showToast(t("swap_return"));
-        renderTransfers(container, { forceRefresh: true });
-      } catch (err) {
-        showToast(err.message);
-      } finally {
-        swapBtn.disabled = false;
-      }
+  const expandBtn = container.querySelector("#btn-expand-setup");
+  if (expandBtn) {
+    expandBtn.onclick = () => {
+      tr.setupCollapsed = false;
+      persistTransferDraft();
+      renderTransfers(container, { forceRefresh: false });
     };
   }
+
+  const collapseBtn = container.querySelector("#btn-collapse-setup");
+  if (collapseBtn) {
+    collapseBtn.onclick = () => {
+      tr.setupCollapsed = true;
+      persistTransferDraft();
+      renderTransfers(container, { forceRefresh: false });
+    };
+  }
+
+  const runSwapReturn = async (btnEl) => {
+    btnEl.disabled = true;
+    try {
+      const reversed = [...tr.legs].reverse();
+      const newLegs = [];
+      for (const l of reversed) {
+        if (!l.operator || !l.route_key || !l.route) {
+          newLegs.push(l);
+          continue;
+        }
+        const searchRes = await api.search(l.route.route_code, [l.operator]).catch(() => ({ routes: [] }));
+        const opp = (searchRes.routes || []).find(
+          (r) =>
+            r.operator === l.operator &&
+            r.route_code.toUpperCase() === l.route.route_code.toUpperCase() &&
+            r.direction !== l.route.direction
+        );
+        const targetKey = opp ? opp.route_key : l.route_key;
+        const detail = await api.routeStops(l.operator, targetKey);
+        newLegs.push({
+          operator: l.operator,
+          route_key: detail.route_key,
+          route: detail.route,
+          stops: detail.stops || [],
+          board_stop_id: detail.stops?.[0]?.stop_id || "",
+          alight_stop_id: "",
+          ride_min: 10,
+          _rideTouched: false,
+          _rideFromMemory: false,
+        });
+      }
+      tr.legs = newLegs;
+      tr.candidates = null;
+      tr.selectedPairs = {};
+      tr.walkOverrides = {};
+      tr.evaluation = null;
+      tr.setupCollapsed = false;
+      persistTransferDraft();
+      showToast(t("swap_return"));
+      renderTransfers(container, { forceRefresh: true });
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btnEl.disabled = false;
+    }
+  };
+
+  const swapBtn = container.querySelector("#btn-swap-return");
+  if (swapBtn) swapBtn.onclick = () => runSwapReturn(swapBtn);
+  const swapCompactBtn = container.querySelector("#btn-swap-return-compact");
+  if (swapCompactBtn) swapCompactBtn.onclick = () => runSwapReturn(swapCompactBtn);
 
   container.querySelector("#btn-add-leg").onclick = () => {
     if (tr.legs.length >= 4) {
@@ -377,7 +543,7 @@ function applyRideTimeForSegment(segIdx, chosen) {
   }
 }
 
-async function fetchAndRenderCandidates(container, forceRefresh) {
+async function fetchAndRenderCandidates(container, forceRefresh, { silent = false } = {}) {
   const tr = state.transfer;
   const validLegs = tr.legs.filter((l) => l.operator && l.route_key);
   if (validLegs.length < 2) {
@@ -386,7 +552,7 @@ async function fetchAndRenderCandidates(container, forceRefresh) {
   }
 
   const candWrap = container.querySelector("#transfer-candidates-wrap");
-  if (candWrap) candWrap.innerHTML = `<div class="card empty-state">${esc(t("loading"))}</div>`;
+  if (candWrap && !silent) candWrap.innerHTML = `<div class="card empty-state">${esc(t("loading"))}</div>`;
 
   try {
     const res = await api.transferCandidates(
@@ -435,16 +601,44 @@ async function fetchAndRenderCandidates(container, forceRefresh) {
       }
     });
 
+    // Apply optional final destination ride time on the last leg (restoring saved bookmark or draft)
+    const lastLeg = tr.legs[tr.legs.length - 1];
+    if (lastLeg) {
+      if (!lastLeg.alight_stop_id && lastLeg._savedAlightStopId) {
+        lastLeg.alight_stop_id = lastLeg._savedAlightStopId;
+      }
+      applyRideTimeForFinalLeg();
+    }
+
+    const anyMissing = (res.segments || []).some((s) => !(s.candidates || []).length);
+    if (anyMissing && tr.setupCollapsed) {
+      tr.setupCollapsed = false;
+      renderTransfers(container, { forceRefresh: false });
+      return;
+    }
+
     const leg0Select = container.querySelector('[data-board-stop="0"]');
-    if (!leg0Select && tr.mode === "before_boarding" && tr.legs[0]?.stops?.length) {
+    if (!tr.setupCollapsed && !leg0Select && tr.mode === "before_boarding" && tr.legs[0]?.stops?.length) {
+      renderTransfers(container, { forceRefresh: false });
+      return;
+    }
+
+    // Refresh header collapse button or compact bar subtitle once candidates are hydrated
+    if (tr.setupCollapsed) {
+      const compactBar = container.querySelector("#transfer-compact-bar");
+      if (compactBar) {
+        compactBar.outerHTML = renderCompactSetupBar();
+        bindTransferBuilder(container);
+      }
+    } else if (!container.querySelector("#btn-collapse-setup")) {
       renderTransfers(container, { forceRefresh: false });
       return;
     }
 
     renderCandidatesSection(container);
-    await runEvaluation(container, forceRefresh);
+    await runEvaluation(container, forceRefresh, { silent, preserveOption: silent });
   } catch (err) {
-    if (candWrap) candWrap.innerHTML = `<div class="card empty-state">${esc(err.message)}</div>`;
+    if (candWrap && !silent) candWrap.innerHTML = `<div class="card empty-state">${esc(err.message)}</div>`;
   }
 }
 
@@ -475,6 +669,51 @@ function renderCandidatesSection(container) {
       const rideMin = tr.legs[segIdx]?.ride_min ?? chosen.estimated_ride_min;
       const fromMem = Boolean(tr.legs[segIdx]?._rideFromMemory);
       const showRideStepper = !(segIdx === 0 && tr.mode === "on_board");
+
+      const isLastSeg = segIdx === segs.length - 1;
+      const lastLeg = tr.legs[tr.legs.length - 1];
+      let finalStopHtml = "";
+      if (isLastSeg && lastLeg && (lastLeg.stops || []).length > 1) {
+        const boardSeq = chosen.board_stop?.seq ?? 0;
+        const eligibleFinals = lastLeg.stops.filter((s) => s.seq > boardSeq);
+        if (eligibleFinals.length) {
+          const finalSelected = lastLeg.alight_stop_id || "";
+          const finalRideMin = lastLeg.ride_min || 0;
+          const finalFromMem = Boolean(lastLeg._rideFromMemory);
+          finalStopHtml = `
+            <div class="final-stop-box">
+              <div>
+                <label class="muted small" style="display:block;margin-bottom:4px">${esc(t("final_stop_label"))}</label>
+                <select class="select" id="select-final-stop">
+                  <option value="">${esc(t("final_stop_none"))}</option>
+                  ${eligibleFinals
+                    .map(
+                      (s) =>
+                        `<option value="${esc(s.stop_id)}" ${s.stop_id === finalSelected ? "selected" : ""}>${s.seq}. ${esc(
+                          pickLang(s.name_tc, s.name_en)
+                        )}</option>`
+                    )
+                    .join("")}
+                </select>
+              </div>
+              ${
+                finalSelected
+                  ? `
+                  <div class="row-between" style="flex-wrap:wrap;gap:8px">
+                    <span class="small muted">${esc(t("final_ride_time"))}${finalFromMem ? ` · ${esc(t("ride_remembered"))}` : ""}</span>
+                    <div class="stepper">
+                      <button type="button" data-final-ride-delta="-1">−</button>
+                      <span>${finalRideMin}${esc(t("min_short"))}</span>
+                      <button type="button" data-final-ride-delta="1">+</button>
+                    </div>
+                  </div>
+                `
+                  : ""
+              }
+            </div>
+          `;
+        }
+      }
 
       return `
         <div class="card">
@@ -533,6 +772,7 @@ function renderCandidatesSection(container) {
               </div>
             </div>
           </div>
+          ${finalStopHtml}
         </div>
       `;
     })
@@ -547,9 +787,49 @@ function renderCandidatesSection(container) {
       tr.walkOverrides[sIdx] = chosen.estimated_walk_min;
       tr.legs[sIdx]._rideTouched = false;
       applyRideTimeForSegment(sIdx, chosen);
+      if (sIdx === segs.length - 1) {
+        const lastLeg = tr.legs[tr.legs.length - 1];
+        if (lastLeg) {
+          lastLeg._rideTouched = false;
+          applyRideTimeForFinalLeg();
+        }
+      }
       persistTransferDraft();
       renderCandidatesSection(container);
       runEvaluation(container, false);
+    };
+  });
+
+  const finalStopSel = wrap.querySelector("#select-final-stop");
+  if (finalStopSel) {
+    finalStopSel.onchange = () => {
+      const lastLeg = tr.legs[tr.legs.length - 1];
+      if (!lastLeg) return;
+      lastLeg.alight_stop_id = finalStopSel.value;
+      lastLeg._rideTouched = false;
+      applyRideTimeForFinalLeg();
+      persistTransferDraft();
+      renderCandidatesSection(container);
+      runEvaluation(container, false, { preserveOption: true });
+    };
+  }
+
+  wrap.querySelectorAll("[data-final-ride-delta]").forEach((btn) => {
+    btn.onclick = () => {
+      const lastLeg = tr.legs[tr.legs.length - 1];
+      if (!lastLeg || !lastLeg.alight_stop_id) return;
+      const d = Number(btn.dataset.finalRideDelta);
+      const nextVal = Math.max(1, Math.min(180, (lastLeg.ride_min || 10) + d));
+      lastLeg.ride_min = nextVal;
+      lastLeg._rideTouched = true;
+      lastLeg._rideFromMemory = true;
+      const boardStop = getLastLegBoardStop();
+      if (boardStop) {
+        saveRideMin(lastLeg.operator, lastLeg.route_key, boardStop.stop_id, lastLeg.alight_stop_id, nextVal);
+      }
+      persistTransferDraft();
+      renderCandidatesSection(container);
+      runEvaluation(container, false, { preserveOption: true });
     };
   });
 
@@ -629,6 +909,13 @@ function buildEvaluationPayload() {
       alightStopId = chosen.alight_stop.stop_id;
       alightStopNameTc = chosen.alight_stop.name_tc;
       alightStopNameEn = chosen.alight_stop.name_en;
+    } else if (l.alight_stop_id) {
+      const fs = (l.stops || []).find((s) => s.stop_id === l.alight_stop_id);
+      if (fs) {
+        alightStopId = fs.stop_id;
+        alightStopNameTc = fs.name_tc;
+        alightStopNameEn = fs.name_en;
+      }
     }
 
     return {
@@ -644,7 +931,7 @@ function buildEvaluationPayload() {
       alight_stop_id: alightStopId,
       alight_stop_name_tc: alightStopNameTc,
       alight_stop_name_en: alightStopNameEn,
-      ride_min: l.ride_min || 10,
+      ride_min: idx < segs.length ? l.ride_min || 10 : alightStopId ? l.ride_min || 10 : 0,
     };
   });
 
@@ -659,20 +946,29 @@ function buildEvaluationPayload() {
   return { legs: legsPayload, transfers: transfersPayload, mode: tr.mode };
 }
 
-async function runEvaluation(container, forceRefresh) {
+async function runEvaluation(container, forceRefresh, { silent = false, preserveOption = false } = {}) {
   const payload = buildEvaluationPayload();
   const resWrap = container.querySelector("#transfer-result-wrap");
   if (!payload || !resWrap) return;
 
-  resWrap.innerHTML = `<div class="card empty-state">${esc(t("loading"))}</div>`;
+  if (!silent) {
+    resWrap.innerHTML = `<div class="card empty-state">${esc(t("loading"))}</div>`;
+  }
   try {
     const ev = await api.transferEvaluate(payload.legs, payload.transfers, payload.mode, forceRefresh);
     state.transfer.evaluation = ev;
     state.transfer.lastEvalPayload = payload;
-    state.transfer.selectedOptionIdx = 0;
+    if (!preserveOption) {
+      state.transfer.selectedOptionIdx = 0;
+    } else {
+      const maxIdx = Math.max(0, (ev.journeys || []).length - 1);
+      state.transfer.selectedOptionIdx = Math.min(state.transfer.selectedOptionIdx || 0, maxIdx);
+    }
     renderEvaluationSection(container);
   } catch (err) {
-    resWrap.innerHTML = `<div class="card empty-state">${esc(err.message)}</div>`;
+    if (!silent) {
+      resWrap.innerHTML = `<div class="card empty-state">${esc(err.message)}</div>`;
+    }
   }
 }
 
@@ -706,9 +1002,12 @@ function renderEvaluationSection(container) {
         item.total_transfer_wait_min !== null
           ? ` · ${t("wait_short")} ${prefix}${item.total_transfer_wait_min}${t("min_short")}`
           : "";
+      const destTag = item.final_alight_eta_iso
+        ? ` · ${t("arr_short_chip")} ${prefix}${formatClock(item.final_alight_eta_iso)}`
+        : "";
       return `
         <button type="button" class="chip mono ${i === optIdx ? "active" : ""}" data-opt-idx="${i}">
-          ${esc(t("option_short_n", { n: i + 1 }))}${esc(optClock)}${esc(waitTag)}
+          ${esc(t("option_short_n", { n: i + 1 }))}${esc(optClock)}${esc(waitTag)}${esc(destTag)}
         </button>
       `;
     })
@@ -750,6 +1049,16 @@ function renderEvaluationSection(container) {
       `;
     }
 
+    const isFinalLeg = i === j.legs.length - 1;
+    const finalDestRowHtml =
+      isFinalLeg && alightName && jl.alight_eta_iso
+        ? `<div class="tl-dest-row mono">
+             ${icon("flag", 13)}
+             <span>${esc(t("arrive_dest_full"))}：${esc(alightName)}</span>
+             <span style="color:var(--accent)">${jl.estimated ? "~" : ""}${esc(formatClock(jl.alight_eta_iso))}</span>
+           </div>`
+        : "";
+
     timelineHtml += `
       <div class="tl-item">
         <span class="tl-dot" style="background:${lp.color || "var(--accent)"}"></span>
@@ -770,6 +1079,7 @@ function renderEvaluationSection(container) {
                   : ""
               }</div>`
         }
+        ${finalDestRowHtml}
       </div>
     `;
 
@@ -846,19 +1156,25 @@ function renderEvaluationSection(container) {
   const defaultTitle = payload.legs.map((l) => l.route_code).join(" → ");
   const firstIso = tr.mode === "on_board" ? j.legs?.[0]?.alight_eta_iso : j.legs?.[0]?.board_eta_iso;
   const lastLeg = j.legs?.[j.legs.length - 1];
-  const lastIso = lastLeg?.board_eta_iso;
+  const hasFinalDest = Boolean(j.final_alight_eta_iso);
+  const lastIso = j.final_alight_eta_iso || lastLeg?.board_eta_iso;
   const startLabel = tr.mode === "on_board" ? t("arrive_transfer_short") : t("first_leg_short");
+  const endLabel = hasFinalDest ? t("arrive_dest_short") : t("last_leg_board_short");
   const summaryClockLine = firstIso
     ? lastIso
-      ? `${startLabel} ${formatClock(firstIso)} → ${t("last_leg_board_short")} ${lastLeg.estimated ? "~" : ""}${formatClock(lastIso)}`
+      ? `${startLabel} ${formatClock(firstIso)} → ${endLabel} ${lastLeg?.estimated ? "~" : ""}${formatClock(lastIso)}`
       : `${startLabel} ${formatClock(firstIso)} → ${t("status_no_eta")}`
     : "";
+  const journeyPillHtml =
+    j.total_journey_min != null
+      ? `<span class="tl-journey-pill mono">${esc(t("total_journey", { m: j.total_journey_min }))}</span>`
+      : "";
 
   resWrap.innerHTML = `
     <div class="card">
       <div class="row-between mb-8" style="flex-wrap:wrap;gap:8px;align-items:flex-start">
         <div class="tl-summary-block">
-          <div class="fw-700 row">
+          <div class="fw-700 row" style="flex-wrap:wrap;gap:6px">
             ${icon("clock", 15)}
             <span>${esc(t("total_wait"))}：</span>
             <span class="mono" style="color:var(--accent)">
@@ -868,6 +1184,7 @@ function renderEvaluationSection(container) {
                   : t("no_eta")
               }
             </span>
+            ${journeyPillHtml}
           </div>
           ${summaryClockLine ? `<div class="tl-summary-sub mono">${esc(summaryClockLine)}</div>` : ""}
         </div>

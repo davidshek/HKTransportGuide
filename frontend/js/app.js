@@ -2,10 +2,14 @@ import { api } from "./api.js";
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
 import { persistTransferDraft, savePref, state } from "./state.js";
-import { renderBookmarks } from "./views/bookmarks.js";
-import { renderNearby } from "./views/nearby.js";
+import { refreshBookmarksInPlace, renderBookmarks } from "./views/bookmarks.js";
+import { refreshNearbyInPlace, renderNearby } from "./views/nearby.js";
 import { renderSearch } from "./views/search.js";
-import { renderTransfers } from "./views/transfers.js";
+import { refreshTransfersInPlace, renderTransfers } from "./views/transfers.js";
+
+const AUTO_REFRESH_SEC = 60;
+let isRefreshing = false;
+let hiddenAt = null;
 
 const mainEl = document.getElementById("app-main");
 const titleEl = document.getElementById("app-title");
@@ -38,12 +42,21 @@ function updateNavActive() {
   });
 }
 
+function isUserInteracting() {
+  const modal = document.getElementById("modal-root");
+  if (modal && !modal.classList.contains("hidden")) return true;
+  const active = document.activeElement;
+  if (!active) return false;
+  const tag = active.tagName;
+  return tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
+}
+
 async function renderCurrentView(forceRefresh = false) {
   updateNavActive();
   if (forceRefresh) {
     refreshIcon.classList.add("spinning");
-    state.countdown = 30;
-    countdownEl.textContent = "30s";
+    state.countdown = AUTO_REFRESH_SEC;
+    countdownEl.textContent = `${AUTO_REFRESH_SEC}s`;
   }
   try {
     if (state.tab === "nearby") {
@@ -56,6 +69,26 @@ async function renderCurrentView(forceRefresh = false) {
       renderSearch(mainEl);
     }
   } finally {
+    refreshIcon.classList.remove("spinning");
+  }
+}
+
+async function refreshCurrentViewSilent() {
+  if (isRefreshing || state.tab === "search") return;
+  isRefreshing = true;
+  refreshIcon.classList.add("spinning");
+  state.countdown = AUTO_REFRESH_SEC;
+  countdownEl.textContent = `${AUTO_REFRESH_SEC}s`;
+  try {
+    if (state.tab === "nearby") {
+      await refreshNearbyInPlace(mainEl);
+    } else if (state.tab === "bookmarks") {
+      await refreshBookmarksInPlace(mainEl);
+    } else if (state.tab === "transfers") {
+      await refreshTransfersInPlace(mainEl);
+    }
+  } finally {
+    isRefreshing = false;
     refreshIcon.classList.remove("spinning");
   }
 }
@@ -93,11 +126,14 @@ async function pollSyncStatus() {
 document.querySelectorAll(".nav-btn").forEach((btn) => {
   btn.onclick = () => {
     state.tab = btn.dataset.tab;
+    if (state.tab === "transfers" && state.transfer.evaluation) {
+      state.transfer.setupCollapsed = true;
+    }
     renderCurrentView(false);
   };
 });
 
-btnRefresh.onclick = () => renderCurrentView(true);
+btnRefresh.onclick = () => refreshCurrentViewSilent();
 
 btnLang.onclick = () => {
   state.lang = state.lang === "tc" ? "en" : "tc";
@@ -156,6 +192,7 @@ window.addEventListener("hktg:load-transfer-bookmark", (e) => {
     },
     stops: [],
     board_stop_id: l.board_stop_id || "",
+    alight_stop_id: l.alight_stop_id || "",
     _savedAlightStopId: l.alight_stop_id || "",
     _savedBoardStopId: l.board_stop_id || "",
     ride_min: l.ride_min || 10,
@@ -168,27 +205,34 @@ window.addEventListener("hktg:load-transfer-bookmark", (e) => {
   });
   state.transfer.candidates = null;
   state.transfer.evaluation = null;
+  state.transfer.setupCollapsed = true;
   persistTransferDraft();
   state.tab = "transfers";
   renderCurrentView(true);
 });
 
-// 30-second auto-refresh timer (pauses when tab is hidden)
+// 60-second silent in-place auto-refresh (pauses when hidden, on Search, or while user is interacting)
 setInterval(() => {
   if (document.hidden) return;
   if (state.tab === "search") return;
+  if (isUserInteracting()) return;
   state.countdown -= 1;
   if (state.countdown <= 0) {
-    state.countdown = 30;
-    renderCurrentView(true);
+    state.countdown = AUTO_REFRESH_SEC;
+    refreshCurrentViewSilent();
   }
   countdownEl.textContent = `${state.countdown}s`;
 }, 1000);
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && state.tab !== "search") {
-    state.countdown = 30;
-    renderCurrentView(true);
+  if (document.hidden) {
+    hiddenAt = Date.now();
+    return;
+  }
+  const awayMs = hiddenAt ? Date.now() - hiddenAt : 0;
+  hiddenAt = null;
+  if (awayMs >= 15000 && state.tab !== "search" && !isUserInteracting()) {
+    refreshCurrentViewSilent();
   }
 });
 

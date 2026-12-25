@@ -116,6 +116,19 @@ class Database:
                     );
                     CREATE INDEX IF NOT EXISTS idx_bookmarks_group
                         ON bookmarks (group_id, sort_order);
+
+                    CREATE TABLE IF NOT EXISTS route_timetables (
+                        operator TEXT NOT NULL,
+                        route_code TEXT NOT NULL,
+                        direction TEXT NOT NULL,
+                        gtfs_route_id TEXT NOT NULL DEFAULT '',
+                        full_fare REAL,
+                        schedule_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (operator, route_code, direction, gtfs_route_id)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_timetables_lookup
+                        ON route_timetables (operator, route_code, direction);
                     """
                 )
                 # Seed default bookmark groups if empty
@@ -282,6 +295,90 @@ class Database:
                 conn.commit()
             finally:
                 conn.close()
+
+    # ---------- Route Timetables (Official TD GTFS) ----------
+    def replace_route_timetables(
+        self, rows: Sequence[Tuple[str, str, str, str, Optional[float], str]]
+    ) -> None:
+        now = utc_now_iso()
+        with self._write_lock:
+            conn = self.connect()
+            try:
+                conn.execute("DELETE FROM route_timetables")
+                if rows:
+                    conn.executemany(
+                        """
+                        INSERT OR REPLACE INTO route_timetables
+                            (operator, route_code, direction, gtfs_route_id, full_fare, schedule_json, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        [(*r, now) for r in rows],
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def count_timetables(self) -> int:
+        conn = self.connect()
+        try:
+            return conn.execute("SELECT COUNT(*) FROM route_timetables").fetchone()[0]
+        finally:
+            conn.close()
+
+    def get_route_timetable(
+        self,
+        operator: str,
+        route_code: str,
+        direction: str,
+        gtfs_route_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        op = operator.upper()
+        rc = str(route_code).strip()
+        d = str(direction).strip().upper()
+        conn = self.connect()
+        try:
+            row = None
+            if gtfs_route_id:
+                row = conn.execute(
+                    """
+                    SELECT * FROM route_timetables
+                    WHERE operator = ? AND gtfs_route_id = ? AND direction = ?
+                    LIMIT 1
+                    """,
+                    (op, str(gtfs_route_id), d),
+                ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    """
+                    SELECT * FROM route_timetables
+                    WHERE operator = ? AND UPPER(route_code) = UPPER(?) AND direction = ?
+                    LIMIT 1
+                    """,
+                    (op, rc, d),
+                ).fetchone()
+            if row is None:
+                # Fallback to outbound ('O'/'1') for circular routes where inbound may not exist separately
+                row = conn.execute(
+                    """
+                    SELECT * FROM route_timetables
+                    WHERE operator = ? AND UPPER(route_code) = UPPER(?)
+                    LIMIT 1
+                    """,
+                    (op, rc),
+                ).fetchone()
+            if not row:
+                return None
+            return {
+                "operator": row["operator"],
+                "route_code": row["route_code"],
+                "direction": row["direction"],
+                "gtfs_route_id": row["gtfs_route_id"],
+                "full_fare": row["full_fare"],
+                "schedule": json.loads(row["schedule_json"] or "{}"),
+                "source": "HKSAR Transport Department GTFS (static.data.gov.hk/td/pt-headway-en/gtfs.zip)",
+            }
+        finally:
+            conn.close()
 
     # ---------- Queries ----------
     def count_operator_records(self, operator: str) -> Dict[str, int]:

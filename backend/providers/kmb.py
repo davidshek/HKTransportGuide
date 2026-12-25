@@ -159,6 +159,44 @@ def get_route_stop_etas(
     return parse_eta_payload(res.get("data", []), stop_id=stop_id, direction_filter=direction)
 
 
+def get_route_all_etas(
+    route_code: str,
+    direction: str,
+    service_type: str = "1",
+) -> Dict[int, List[Dict[str, Any]]]:
+    """Fetch live ETAs for every stop along a KMB route in 1 single API call, keyed by stop seq."""
+    res = get_json(f"{BASE}/route-eta/{route_code}/{service_type}", timeout=15.0, retries=1)
+    now = now_hk()
+    by_seq: Dict[int, List[Dict[str, Any]]] = {}
+    for it in res.get("data", []) or []:
+        if str(it.get("dir", "")).upper() != direction.upper():
+            continue
+        try:
+            seq_num = int(it.get("seq") or 0)
+        except ValueError:
+            continue
+        if seq_num <= 0:
+            continue
+        eta_iso, eta_min = parse_iso_eta(it.get("eta"), ref_now=now)
+        by_seq.setdefault(seq_num, []).append(
+            make_eta(
+                operator="KMB",
+                route_code=route_code,
+                route_key=make_route_key(route_code, direction.upper(), service_type),
+                direction=direction.upper(),
+                stop_id="",
+                dest_tc=it.get("dest_tc") or "",
+                dest_en=it.get("dest_en") or "",
+                eta_iso=eta_iso,
+                eta_min=eta_min,
+                remark_tc=it.get("rmk_tc") or "",
+                remark_en=it.get("rmk_en") or "",
+                seq=int(it.get("eta_seq") or 1),
+            )
+        )
+    return by_seq
+
+
 def _to_float(v: Any) -> Optional[float]:
     try:
         return float(v)

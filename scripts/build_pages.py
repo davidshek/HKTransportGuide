@@ -23,7 +23,7 @@ if str(ROOT_DIR) not in sys.path:
 
 from backend.config import FRONTEND_DIR, OPERATORS
 from backend.db import Database
-from backend.providers import ctb, gmb, kmb, lrt, mtr, mtr_bus
+from backend.providers import ctb, gmb, gtfs_timetable, kmb, lrt, mtr, mtr_bus
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("build_pages")
@@ -32,7 +32,7 @@ logger = logging.getLogger("build_pages")
 def sync_all_operators(db: Database, max_workers: int = 12) -> None:
     """Sync all 6 Hong Kong official transport datasets for static Pages build."""
     logger.info("Syncing bulk operators: KMB, MTR, LRT, MTR_BUS, CTB routes, GMB catalog...")
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=7) as pool:
         futs = {
             pool.submit(kmb.sync_static, db, True): "KMB",
             pool.submit(mtr.sync_static, db): "MTR",
@@ -40,6 +40,7 @@ def sync_all_operators(db: Database, max_workers: int = 12) -> None:
             pool.submit(mtr_bus.sync_static, db): "MTR_BUS",
             pool.submit(ctb.sync_routes, db): "CTB_ROUTES",
             pool.submit(gmb.sync_route_catalog, db): "GMB_ROUTES",
+            pool.submit(gtfs_timetable.sync_timetables, db): "GTFS_TIMETABLES",
         }
         for fut, name in futs.items():
             try:
@@ -192,6 +193,25 @@ def export_static_data(db: Database, out_dir: Path) -> Dict[str, Any]:
                 len(compact_routes),
                 len(rs_rows),
             )
+        # Export compact official TD GTFS timetables & full fares
+        tt_rows = conn.execute(
+            "SELECT operator, route_code, direction, gtfs_route_id, full_fare, schedule_json FROM route_timetables ORDER BY operator, route_code, direction"
+        ).fetchall()
+        tt_map: Dict[str, Any] = {}
+        for tr in tt_rows:
+            op = tr["operator"]
+            # Key format: "GMB:<gtfs_route_id>:<dir>" for GMB, and "<OP>:<route_code>:<dir>" for buses
+            key = f"{op}:{tr['gtfs_route_id']}:{tr['direction']}" if op == "GMB" else f"{op}:{tr['route_code'].upper()}:{tr['direction']}"
+            tt_map[key] = {
+                "f": tr["full_fare"],
+                "s": json.loads(tr["schedule_json"] or "{}"),
+            }
+        (static_dir / "timetables.json").write_text(
+            json.dumps(tt_map, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+        manifest["timetables"] = {"file": "timetables.json", "count": len(tt_map)}
+        logger.info("Exported timetables -> timetables.json (%d entries)", len(tt_map))
     finally:
         conn.close()
 

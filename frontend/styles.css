@@ -482,13 +482,150 @@ html, body {
 }
 
 /* Nearby Map */
+.mini-map-container {
+  position: relative;
+  margin-bottom: 10px;
+}
+
 .mini-map-wrap {
-  height: 280px;
+  height: 320px;
   border-radius: 12px;
   overflow: hidden;
   border: 1px solid var(--border);
-  margin-bottom: 10px;
   background: var(--surface-2);
+}
+
+.map-crosshair {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+  z-index: 450;
+}
+
+.map-crosshair::before,
+.map-crosshair::after {
+  content: "";
+  position: absolute;
+  background: #0284c7;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.9);
+}
+
+.map-crosshair::before {
+  left: 11px;
+  top: 2px;
+  width: 2px;
+  height: 20px;
+}
+
+.map-crosshair::after {
+  top: 11px;
+  left: 2px;
+  height: 2px;
+  width: 20px;
+}
+
+.map-search-area-btn {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 460;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: none;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 4px 14px rgba(2, 132, 199, 0.42);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.map-search-area-btn.hidden {
+  display: none;
+}
+
+.map-hint-bar {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-soft);
+  text-align: center;
+}
+
+/* Route Detail Tabs & Timetable */
+.modal-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 10px;
+}
+
+.modal-tab-btn {
+  border: none;
+  border-radius: 7px;
+  padding: 7px 8px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.modal-tab-btn.active {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: var(--shadow);
+}
+
+.tt-card {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 10px;
+  margin-bottom: 8px;
+  background: var(--surface-2);
+}
+
+.tt-period-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+
+.tt-period-row.active-now {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.tl-wait-box.estimated {
+  background: rgba(139, 92, 246, 0.12);
+  border: 1.5px dashed #8b5cf6;
+  color: #7c3aed;
+}
+
+[data-theme="dark"] .tl-wait-box.estimated {
+  background: rgba(167, 139, 250, 0.16);
+  border-color: #a78bfa;
+  color: #c4b5fd;
+}
+
+.tl-wait-box.after_last_bus {
+  background: var(--bad-bg);
+  border-color: var(--bad);
+  color: var(--bad);
 }
 
 .stop-card.highlighted {

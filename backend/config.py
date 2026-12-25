@@ -31,6 +31,7 @@ URLS = {
     "mtr_bus_stops_csv": "https://opendata.mtr.com.hk/data/mtr_bus_stops.csv",
     "landsd_location_search": "https://www.map.gov.hk/gs/api/v1.0.0/locationSearch",
     "landsd_geodetic_transform": "https://www.geodetic.gov.hk/transform/v2/",
+    "td_gtfs_zip": "https://static.data.gov.hk/td/pt-headway-en/gtfs.zip",
 }
 
 OPERATORS = ("KMB", "CTB", "MTR", "GMB", "LRT", "MTR_BUS")

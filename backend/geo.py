@@ -1,7 +1,7 @@
 """Geospatial utilities for Hong Kong coordinates, distances, and travel estimates."""
 
 import math
-from typing import Tuple
+from typing import Any, Dict, Sequence, Tuple
 
 EARTH_RADIUS_M = 6371000.0
 
@@ -118,3 +118,41 @@ def estimate_ride_minutes(distance_m: float, stop_count: int, operator: str) -> 
     eff_km = (max(0.0, distance_m) * winding) / 1000.0
     travel_min = (eff_km / speed_kmh) * 60.0 + max(0, stop_count - 1) * dwell
     return max(1, int(round(travel_min)))
+
+
+def estimate_segmented_ride_minutes(stops_segment: Sequence[Dict[str, Any]], operator: str) -> int:
+    """Estimate ride time using per-hop speed tiers (urban vs arterial vs highway/tunnel).
+
+    For HK buses/minibuses, long consecutive stop spacing (> 2 km) reliably indicates
+    expressway or tunnel corridors (e.g., Lung Cheung Rd, Tolo Hwy, Tsuen Wan Rd, CHT/WHT),
+    preventing long cross-district trips from being over-estimated at slow urban speeds.
+    """
+    pts = [s for s in stops_segment if s.get("lat") is not None and s.get("lng") is not None]
+    if len(pts) < 2:
+        return max(1, len(stops_segment))
+
+    op = (operator or "KMB").upper()
+    dwell = MODE_DWELL_MIN.get(op, 0.3)
+    total_min = 0.0
+
+    for i in range(len(pts) - 1):
+        d = haversine_m(float(pts[i]["lat"]), float(pts[i]["lng"]), float(pts[i + 1]["lat"]), float(pts[i + 1]["lng"]))
+        if op == "MTR":
+            eff_km = (d * 1.08) / 1000.0
+            total_min += (eff_km / 45.0) * 60.0 + dwell
+        elif op == "LRT":
+            eff_km = (d * 1.12) / 1000.0
+            total_min += (eff_km / 20.0) * 60.0 + dwell
+        else:
+            # Road transport tiered speed model
+            if d >= 2000.0:
+                speed_kmh, winding = 52.0, 1.14  # Expressway / highway / tunnel hop
+            elif d >= 800.0:
+                speed_kmh, winding = 32.0, 1.18  # Primary arterial / trunk road
+            else:
+                speed_kmh, winding = 18.0, 1.24  # Dense urban street stops
+            eff_km = (d * winding) / 1000.0
+            total_min += (eff_km / speed_kmh) * 60.0 + dwell
+
+    # Subtract final destination dwell
+    return max(1, int(round(max(1.0, total_min - dwell))))

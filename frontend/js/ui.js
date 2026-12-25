@@ -132,7 +132,80 @@ export async function openBookmarkPicker({ kind, title, payload }) {
   );
 }
 
-export async function openRouteDetailModal(operator, routeKey, highlightStopId = null) {
+function hhmmToMin(str) {
+  if (!str) return null;
+  const p = String(str).split(":");
+  return p.length >= 2 ? Number(p[0]) * 60 + Number(p[1]) : null;
+}
+
+function renderTimetableHtml(operator, tt) {
+  if (operator === "MTR" || operator === "LRT") {
+    return `<div class="tt-card muted">${esc(t("tt_rail_note"))}</div>`;
+  }
+  if (!tt || !tt.schedule || !Object.keys(tt.schedule).length) {
+    return `<div class="tt-card muted">${esc(t("tt_unavailable"))}</div>`;
+  }
+
+  const hkNow = new Date(Date.now() + 8 * 3600000);
+  const wd = hkNow.getUTCDay();
+  const todayKey = wd === 0 ? "holiday" : wd === 6 ? "saturday" : "weekday";
+  const nowMin = hkNow.getUTCHours() * 60 + hkNow.getUTCMinutes();
+
+  const fareBanner =
+    tt.full_fare != null
+      ? `<div class="tt-card row-between">
+           <span class="fw-700 small">💰 ${esc(t("full_fare"))}</span>
+           <span class="fw-700 mono" style="color:var(--accent)">HK$ ${Number(tt.full_fare).toFixed(1)}</span>
+         </div>`
+      : "";
+
+  const dayCards = ["weekday", "saturday", "holiday"]
+    .filter((dk) => tt.schedule[dk])
+    .map((dk) => {
+      const day = tt.schedule[dk];
+      const isToday = dk === todayKey;
+      const periodsHtml = (day.periods || [])
+        .map((p) => {
+          const st = hhmmToMin(p.start);
+          const et = hhmmToMin(p.end);
+          const isNow = isToday && st !== null && et !== null && nowMin >= st && nowMin <= et;
+          const hwText =
+            p.min_hw === p.max_hw
+              ? t("every_min", { a: p.min_hw })
+              : t("every_range_min", { a: p.min_hw, b: p.max_hw });
+          return `
+            <div class="tt-period-row ${isNow ? "active-now" : ""}">
+              <span class="mono">${esc(p.start)} – ${esc(p.end)}</span>
+              <span class="mono">${esc(hwText)}</span>
+            </div>
+          `;
+        })
+        .join("");
+
+      const depsHtml = (day.departures || []).length
+        ? `<div class="mt-8">
+             <div class="muted small mb-8">${esc(t("fixed_departures"))}：</div>
+             <div class="row-wrap">${day.departures.map((d) => `<span class="eta-sub-pill mono">${esc(d)}</span>`).join("")}</div>
+           </div>`
+        : "";
+
+      return `
+        <div class="tt-card">
+          <div class="row-between mb-8">
+            <span class="fw-700">${isToday ? "📌 " : ""}${esc(t(`day_${dk}`))}</span>
+            <span class="muted mono">${esc(t("first_bus"))} ${esc(day.first || "-")} · ${esc(t("last_bus"))} ${esc(day.last || "-")}</span>
+          </div>
+          ${periodsHtml}
+          ${depsHtml}
+        </div>
+      `;
+    })
+    .join("");
+
+  return `${fareBanner}${dayCards}<div class="muted small" style="text-align:center;margin-top:6px">${esc(t("tt_source"))}</div>`;
+}
+
+export async function openRouteDetailModal(operator, routeKey, highlightStopId = null, initialTab = "stops") {
   openModal(
     `
     <div class="row-between mb-8">
@@ -146,19 +219,35 @@ export async function openRouteDetailModal(operator, routeKey, highlightStopId =
   );
 
   try {
-    const res = await api.routeStops(operator, routeKey);
+    const [res, ttRes, searchSiblings] = await Promise.all([
+      api.routeStops(operator, routeKey),
+      api.routeTimetable(operator, routeKey).catch(() => ({ timetable: null })),
+      api.search(routeKey.split(":")[0], [operator]).catch(() => ({ routes: [] })),
+    ]);
+
     const route = res.route;
     const stops = res.stops || [];
+    const tt = ttRes?.timetable || null;
     const dest = pickLang(route.dest_tc, route.dest_en);
     const orig = pickLang(route.orig_tc, route.orig_en);
     const color = route.extra?.color || null;
 
-    const stopsHtml = stops
-      .map(
-        (s) => `
+    // Find opposite direction sibling route if available
+    const oppRoute = (searchSiblings.routes || []).find(
+      (r) =>
+        r.operator === operator &&
+        r.route_code.toUpperCase() === route.route_code.toUpperCase() &&
+        r.route_key !== res.route_key &&
+        r.direction !== route.direction
+    );
+
+    const renderStopsList = () =>
+      stops
+        .map(
+          (s) => `
       <div class="eta-row" data-stop-id="${esc(s.stop_id)}" style="${s.stop_id === highlightStopId ? "background:var(--accent-soft);padding-left:6px;padding-right:6px;border-radius:8px;" : ""}">
         <div class="eta-route-info" data-load-stop-eta="${esc(s.stop_id)}">
-          <span class="muted mono" style="min-width:22px">${s.seq}.</span>
+          <span class="muted mono" style="min-width:24px">${s.seq}.</span>
           <div class="eta-dest">
             <div class="eta-dest-main">${esc(pickLang(s.name_tc, s.name_en))}</div>
             <div class="eta-dest-sub" id="modal-eta-${esc(s.stop_id)}">${state.lang === "en" ? "Tap to check ETA" : "點擊查看實時到站"}</div>
@@ -167,50 +256,76 @@ export async function openRouteDetailModal(operator, routeKey, highlightStopId =
         <button type="button" class="btn-icon" data-bm-stop="${esc(s.stop_id)}" data-bm-name-tc="${esc(s.name_tc)}" data-bm-name-en="${esc(s.name_en)}" title="Bookmark">⭐</button>
       </div>
     `
-      )
-      .join("");
+        )
+        .join("");
 
-    openModal(
-      `
-      <div class="row-between mb-8">
-        <div class="row">
-          ${renderOpBadge(operator)}
-          ${renderRouteBadge(operator, route.route_code, color)}
-          <div>
-            <div class="fw-700">${esc(t("to_dest"))} ${esc(dest)}</div>
-            <div class="muted">${esc(orig)} → ${esc(dest)}</div>
+    let activeTab = initialTab;
+
+    const renderSheet = () => {
+      openModal(
+        `
+        <div class="row-between mb-8">
+          <div class="row">
+            ${renderOpBadge(operator)}
+            ${renderRouteBadge(operator, route.route_code, color)}
+            <div>
+              <div class="fw-700">${esc(t("to_dest"))} ${esc(dest)}</div>
+              <div class="muted">${esc(orig)} → ${esc(dest)}</div>
+            </div>
           </div>
+          <button type="button" class="btn-icon" id="modal-close">✕</button>
         </div>
-        <button type="button" class="btn-icon" id="modal-close">✕</button>
-      </div>
-      <div class="row mb-8">
-        <button type="button" class="btn btn-primary btn-sm" id="btn-start-transfer">🔀 ${esc(t("use_for_transfer"))}</button>
-      </div>
-      <div>${stopsHtml || `<div class="muted">${esc(t("no_eta"))}</div>`}</div>
-      `,
-      (sheet) => {
-        sheet.querySelector("#modal-close").onclick = closeModal;
-        sheet.querySelector("#btn-start-transfer").onclick = () => {
-          closeModal();
-          window.dispatchEvent(
-            new CustomEvent("hktg:start-transfer", {
-              detail: { operator, route_key: res.route_key, route, stops, board_stop_id: highlightStopId || "" },
-            })
-          );
-        };
 
-        async function loadStopEta(sid) {
-          const target = sheet.querySelector(`#modal-eta-${CSS.escape(sid)}`);
-          if (!target) return;
-          target.textContent = t("loading");
-          try {
-            const r = await api.batchEta([{ operator, route_key: res.route_key, stop_id: sid }]);
-            const etas = r.results?.[0]?.etas || [];
-            if (!etas.length) {
-              target.textContent = t("no_eta");
+        <div class="row-wrap mb-8">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-start-transfer">🔀 ${esc(t("use_for_transfer"))}</button>
+          ${oppRoute ? `<button type="button" class="btn btn-sm" id="btn-flip-dir">⇄ ${esc(t("flip_direction"))}</button>` : ""}
+          ${activeTab === "stops" ? `<button type="button" class="btn btn-sm" id="btn-load-all-etas">⚡ ${esc(t("load_all_etas"))}</button>` : ""}
+        </div>
+
+        <div class="modal-tabs">
+          <button type="button" class="modal-tab-btn ${activeTab === "stops" ? "active" : ""}" data-rtab="stops">
+            📍 ${esc(t("route_tab_stops"))} (${stops.length})
+          </button>
+          <button type="button" class="modal-tab-btn ${activeTab === "timetable" ? "active" : ""}" data-rtab="timetable">
+            🕒 ${esc(t("route_tab_timetable"))}
+          </button>
+        </div>
+
+        <div id="route-modal-body">
+          ${activeTab === "stops" ? (renderStopsList() || `<div class="muted">${esc(t("no_eta"))}</div>`) : renderTimetableHtml(operator, tt)}
+        </div>
+        `,
+        (sheet) => {
+          sheet.querySelector("#modal-close").onclick = closeModal;
+
+          sheet.querySelector("#btn-start-transfer").onclick = () => {
+            closeModal();
+            window.dispatchEvent(
+              new CustomEvent("hktg:start-transfer", {
+                detail: { operator, route_key: res.route_key, route, stops, board_stop_id: highlightStopId || "" },
+              })
+            );
+          };
+
+          const flipBtn = sheet.querySelector("#btn-flip-dir");
+          if (flipBtn && oppRoute) {
+            flipBtn.onclick = () => openRouteDetailModal(operator, oppRoute.route_key, null, activeTab);
+          }
+
+          sheet.querySelectorAll("[data-rtab]").forEach((btn) => {
+            btn.onclick = () => {
+              activeTab = btn.dataset.rtab;
+              renderSheet();
+            };
+          });
+
+          const renderEtasToEl = (el, etas) => {
+            if (!el) return;
+            if (!etas || !etas.length) {
+              el.textContent = t("no_eta");
               return;
             }
-            target.innerHTML = etas
+            el.innerHTML = etas
               .slice(0, 3)
               .map((e) => {
                 const m = e.eta_min === null ? t("no_eta") : e.eta_min <= 0 ? t("arriving") : `${e.eta_min} ${t("min")}`;
@@ -218,43 +333,76 @@ export async function openRouteDetailModal(operator, routeKey, highlightStopId =
                 return `<span class="eta-sub-pill" style="margin-right:4px;color:var(--accent);font-weight:700">${esc(m)}${esc(plat)}</span>`;
               })
               .join("");
-          } catch {
-            target.textContent = t("no_eta");
-          }
-        }
-
-        sheet.querySelectorAll("[data-load-stop-eta]").forEach((el) => {
-          el.onclick = () => loadStopEta(el.dataset.loadStopEta);
-        });
-
-        if (highlightStopId) {
-          loadStopEta(highlightStopId);
-        }
-
-        sheet.querySelectorAll("[data-bm-stop]").forEach((btn) => {
-          btn.onclick = () => {
-            const sid = btn.dataset.bmStop;
-            const sname = pickLang(btn.dataset.bmNameTc, btn.dataset.bmNameEn);
-            openBookmarkPicker({
-              kind: "stop_route",
-              title: `${route.route_code} → ${dest} @ ${sname}`,
-              payload: {
-                operator,
-                route_key: res.route_key,
-                route_code: route.route_code,
-                direction: route.direction,
-                dest_tc: route.dest_tc,
-                dest_en: route.dest_en,
-                stop_id: sid,
-                stop_name_tc: btn.dataset.bmNameTc,
-                stop_name_en: btn.dataset.bmNameEn,
-                color,
-              },
-            });
           };
-        });
-      }
-    );
+
+          const loadAllBtn = sheet.querySelector("#btn-load-all-etas");
+          if (loadAllBtn) {
+            loadAllBtn.onclick = async () => {
+              loadAllBtn.disabled = true;
+              loadAllBtn.textContent = `⏳ ${t("loading")}`;
+              try {
+                const allRes = await api.routeAllEtas(operator, res.route_key, true);
+                const byStop = allRes.by_stop || {};
+                for (const s of stops) {
+                  const target = sheet.querySelector(`#modal-eta-${CSS.escape(s.stop_id)}`);
+                  renderEtasToEl(target, byStop[s.stop_id] || []);
+                }
+              } catch (err) {
+                showToast(err.message);
+              } finally {
+                loadAllBtn.disabled = false;
+                loadAllBtn.textContent = `⚡ ${t("load_all_etas")}`;
+              }
+            };
+          }
+
+          async function loadStopEta(sid) {
+            const target = sheet.querySelector(`#modal-eta-${CSS.escape(sid)}`);
+            if (!target) return;
+            target.textContent = t("loading");
+            try {
+              const r = await api.batchEta([{ operator, route_key: res.route_key, stop_id: sid }]);
+              renderEtasToEl(target, r.results?.[0]?.etas || []);
+            } catch {
+              target.textContent = t("no_eta");
+            }
+          }
+
+          sheet.querySelectorAll("[data-load-stop-eta]").forEach((el) => {
+            el.onclick = () => loadStopEta(el.dataset.loadStopEta);
+          });
+
+          if (activeTab === "stops" && highlightStopId) {
+            loadStopEta(highlightStopId);
+          }
+
+          sheet.querySelectorAll("[data-bm-stop]").forEach((btn) => {
+            btn.onclick = () => {
+              const sid = btn.dataset.bmStop;
+              const sname = pickLang(btn.dataset.bmNameTc, btn.dataset.bmNameEn);
+              openBookmarkPicker({
+                kind: "stop_route",
+                title: `${route.route_code} → ${dest} @ ${sname}`,
+                payload: {
+                  operator,
+                  route_key: res.route_key,
+                  route_code: route.route_code,
+                  direction: route.direction,
+                  dest_tc: route.dest_tc,
+                  dest_en: route.dest_en,
+                  stop_id: sid,
+                  stop_name_tc: btn.dataset.bmNameTc,
+                  stop_name_en: btn.dataset.bmNameEn,
+                  color,
+                },
+              });
+            };
+          });
+        }
+      );
+    };
+
+    renderSheet();
   } catch (err) {
     showToast(err.message);
     closeModal();

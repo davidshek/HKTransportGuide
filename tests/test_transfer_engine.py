@@ -142,6 +142,62 @@ class TestTransferEngine(unittest.TestCase):
         self.assertEqual(j0["transfers"][0]["status"], "tight")
         self.assertEqual(j0["transfers"][0]["backup_wait_min"], 8)
 
+    def test_live_headway_projection_beyond_official_eta_window(self):
+        # Simulates 33B -> 98 where rider arrives at +83m while 98 only reports +12m, +32m, +52m (20m headway)
+        legs = [
+            {"operator": "KMB", "route_key": "33B:O:1", "board_stop_id": "A", "alight_stop_id": "B", "ride_min": 66},
+            {"operator": "KMB", "route_key": "98:O:1", "board_stop_id": "C", "alight_stop_id": "", "ride_min": 0},
+        ]
+        transfers = [{"walk_min": 3, "walk_distance_m": 20}]
+        leg_etas = [
+            [eta_item("KMB", "33B", "33B:O:1", "A", 14)],  # ready at 14 + 66 + 3 = +83m
+            [
+                eta_item("KMB", "98", "98:O:1", "C", 12),
+                eta_item("KMB", "98", "98:O:1", "C", 32),
+                eta_item("KMB", "98", "98:O:1", "C", 52),
+            ],
+        ]
+        res = compute_cascading_journeys(legs, transfers, leg_etas, mode="before_boarding", ref_now=REF_NOW)
+        j0 = res["journeys"][0]
+        self.assertTrue(j0["all_connected"])
+        self.assertTrue(j0["has_estimated"])
+        tr0 = j0["transfers"][0]
+        self.assertEqual(tr0["status"], "estimated")
+        self.assertEqual(tr0["estimate_source"], "live_headway")
+        self.assertEqual(tr0["headway_min"], 20)
+        # Projected departures after +52m: +72m, +92m -> catches +92m, wait = 92 - 83 = 9m
+        self.assertEqual(tr0["wait_min"], 9)
+
+    def test_after_last_bus_warning_from_official_timetable(self):
+        late_now = datetime(2026, 12, 25, 23, 30, 0, tzinfo=HK_TZ)
+        legs = [
+            {"operator": "KMB", "route_key": "33B:O:1", "board_stop_id": "A", "alight_stop_id": "B", "ride_min": 30},
+            {"operator": "KMB", "route_key": "98:O:1", "board_stop_id": "C", "alight_stop_id": "", "ride_min": 0},
+        ]
+        transfers = [{"walk_min": 3, "walk_distance_m": 20}]
+        leg_etas = [
+            [{"operator": "KMB", "route_code": "33B", "route_key": "33B:O:1", "stop_id": "A", "eta_min": 10, "eta_iso": (late_now + timedelta(minutes=10)).isoformat()}],
+            [],
+        ]
+        tt_leg2 = {"schedule": {"weekday": {"first": "06:00", "last": "23:30", "periods": [{"start": "20:00", "end": "23:30", "min_hw": 20, "max_hw": 20}]}}}
+        res = compute_cascading_journeys(legs, transfers, leg_etas, mode="before_boarding", ref_now=late_now, leg_timetables=[None, tt_leg2])
+        self.assertEqual(res["journeys"][0]["transfers"][0]["status"], "after_last_bus")
+        self.assertEqual(res["journeys"][0]["transfers"][0]["last_bus"], "23:30")
+
+    def test_segmented_speed_model_faster_on_expressway_hops(self):
+        from backend.geo import estimate_segmented_ride_minutes
+
+        # 10 km with 1 expressway hop vs 10 km with 25 dense urban stops
+        express_stops = [
+            {"lat": 22.3680, "lng": 114.1100},
+            {"lat": 22.3680, "lng": 114.2070},  # ~10 km highway hop
+        ]
+        urban_stops = [{"lat": 22.3680, "lng": 114.1100 + i * (0.097 / 24)} for i in range(25)]
+        t_express = estimate_segmented_ride_minutes(express_stops, "KMB")
+        t_urban = estimate_segmented_ride_minutes(urban_stops, "KMB")
+        self.assertLess(t_express, 20)
+        self.assertGreater(t_urban, 40)
+
 
 if __name__ == "__main__":
     unittest.main()

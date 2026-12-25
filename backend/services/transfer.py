@@ -2,24 +2,19 @@
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..db import Database
-from ..geo import estimate_ride_minutes, estimate_walk_minutes, haversine_m
+from ..geo import estimate_segmented_ride_minutes, estimate_walk_minutes, haversine_m
 from ..providers.base import HK_TZ, now_hk, parse_iso_eta
+from ..providers.gtfs_timetable import lookup_schedule_headway
 from .eta_service import EtaService
 from .sync_manager import SyncManager
 
 
-def _cumulative_route_distance_m(stops: List[Dict[str, Any]], start_seq: int, end_seq: int) -> Tuple[float, int]:
-    """Compute cumulative distance along ordered stops between start_seq and end_seq."""
-    segment = [s for s in stops if start_seq <= s["seq"] <= end_seq and s["lat"] is not None and s["lng"] is not None]
-    if len(segment) < 2:
-        return 0.0, max(1, end_seq - start_seq)
-    total = 0.0
-    for i in range(len(segment) - 1):
-        total += haversine_m(segment[i]["lat"], segment[i]["lng"], segment[i + 1]["lat"], segment[i + 1]["lng"])
-    return total, len(segment) - 1
+def _stops_between(stops: List[Dict[str, Any]], start_seq: int, end_seq: int) -> List[Dict[str, Any]]:
+    return [s for s in stops if start_seq <= s["seq"] <= end_seq and s["lat"] is not None and s["lng"] is not None]
 
 
 def find_transfer_candidates(
@@ -59,7 +54,6 @@ def find_transfer_candidates(
         stops_a = [s for s in leg_a["stops"] if s["lat"] is not None and s["lng"] is not None]
         stops_b = [s for s in leg_b["stops"] if s["lat"] is not None and s["lng"] is not None]
 
-        # Respect boarding stop sequence on Leg A (explicit or chained from previous segment's top match)
         effective_board_id = leg_a["board_stop_id"] or inferred_board_stop_id
         board_seq_a: Optional[int] = None
         if effective_board_id:
@@ -122,7 +116,6 @@ def _match_stop_pairs(
     board_seq_a: Optional[int],
     op_a: str,
 ) -> Tuple[List[Dict[str, Any]], float, bool]:
-    raw_pairs: List[Dict[str, Any]] = []
     used_radius = max_walk_m
     relaxed = False
 
@@ -130,15 +123,13 @@ def _match_stop_pairs(
         found = []
         for sa in eligible_a:
             for sb in eligible_b:
-                # Quick lat/lng delta guard (~0.008 deg ~ 880m)
                 if abs(sa["lat"] - sb["lat"]) > 0.009 or abs(sa["lng"] - sb["lng"]) > 0.01:
                     continue
                 dist = haversine_m(sa["lat"], sa["lng"], sb["lat"], sb["lng"])
                 if dist <= radius:
-                    # Estimate ride time on Leg A from board_seq_a (or first stop) to sa.seq
                     start_seq = board_seq_a if board_seq_a is not None else (all_stops_a[0]["seq"] if all_stops_a else 1)
-                    ride_dist_m, stop_hops = _cumulative_route_distance_m(all_stops_a, start_seq, sa["seq"])
-                    est_ride = estimate_ride_minutes(ride_dist_m, stop_hops, op_a)
+                    seg_stops = _stops_between(all_stops_a, start_seq, sa["seq"])
+                    est_ride = estimate_segmented_ride_minutes(seg_stops, op_a)
                     found.append(
                         {
                             "alight_stop": sa,
@@ -157,7 +148,6 @@ def _match_stop_pairs(
         relaxed = True
         raw_pairs = _scan(used_radius)
 
-    # Sort by exact overlap / shortest walk distance, then deduplicate by alight_stop_id & name pair
     raw_pairs.sort(key=lambda p: (not p["exact_overlap"], p["walk_distance_m"], p["alight_stop"]["seq"]))
     deduped: List[Dict[str, Any]] = []
     seen_alight = set()
@@ -195,17 +185,23 @@ def evaluate_transfer(
 
     now = ref_now or now_hk()
 
-    # Fetch live ETAs concurrently for all legs
     leg_etas: List[List[Dict[str, Any]]] = [[] for _ in legs]
+    leg_timetables: List[Optional[Dict[str, Any]]] = [None for _ in legs]
+
+    for idx, leg in enumerate(legs):
+        op = str(leg["operator"]).upper()
+        rk = str(leg["route_key"])
+        route = db.get_route(op, rk)
+        if route:
+            gtfs_rid = str(route["extra"].get("route_id") or "") or None
+            leg_timetables[idx] = db.get_route_timetable(op, route["route_code"], route["direction"], gtfs_route_id=gtfs_rid)
+
     with ThreadPoolExecutor(max_workers=len(legs)) as pool:
         futs = {}
         for idx, leg in enumerate(legs):
             op = str(leg["operator"]).upper()
             rk = str(leg["route_key"])
-            if idx == 0 and mode == "on_board":
-                query_stop = str(leg["alight_stop_id"])
-            else:
-                query_stop = str(leg["board_stop_id"])
+            query_stop = str(leg["alight_stop_id"]) if (idx == 0 and mode == "on_board") else str(leg["board_stop_id"])
             futs[pool.submit(eta_service.get_route_stop_etas, op, rk, query_stop, bypass_cache)] = idx
 
         for fut in as_completed(futs):
@@ -221,7 +217,21 @@ def evaluate_transfer(
         leg_etas=leg_etas,
         mode=mode,
         ref_now=now,
+        leg_timetables=leg_timetables,
     )
+
+
+def _average_live_headway_min(candidates: List[Tuple[datetime, Dict[str, Any]]]) -> Optional[int]:
+    if len(candidates) < 2:
+        return None
+    gaps = []
+    for i in range(len(candidates) - 1):
+        diff = (candidates[i + 1][0] - candidates[i][0]).total_seconds() / 60.0
+        if 2.0 <= diff <= 120.0:
+            gaps.append(diff)
+    if not gaps:
+        return None
+    return max(2, int(round(sum(gaps) / len(gaps))))
 
 
 def compute_cascading_journeys(
@@ -230,9 +240,11 @@ def compute_cascading_journeys(
     leg_etas: List[List[Dict[str, Any]]],
     mode: str = "before_boarding",
     ref_now: Optional[datetime] = None,
+    leg_timetables: Optional[List[Optional[Dict[str, Any]]]] = None,
 ) -> Dict[str, Any]:
-    """Pure calculation kernel for cascading multi-leg transfer waiting times (easy to unit test)."""
+    """Pure calculation kernel for cascading multi-leg transfer waiting times with headway projection."""
     now = ref_now or now_hk()
+    timetables = leg_timetables or [None for _ in legs]
 
     def _valid_times(etas: List[Dict[str, Any]]) -> List[Tuple[datetime, Dict[str, Any]]]:
         parsed = []
@@ -271,12 +283,14 @@ def compute_cascading_journeys(
                 "platform": eta0.get("platform"),
                 "remark_tc": eta0.get("remark_tc", ""),
                 "remark_en": eta0.get("remark_en", ""),
+                "estimated": False,
             }
         ]
 
         transfer_results: List[Dict[str, Any]] = []
         total_wait_min = 0
         all_connected = True
+        has_estimated = False
 
         for k in range(1, len(legs)):
             walk_min = max(0, int(transfers[k - 1].get("walk_min") or 0))
@@ -297,17 +311,12 @@ def compute_cascading_journeys(
                 caught_dt, caught_eta = catchable[0]
                 wait_min = max(0, int(round((caught_dt - ready_dt).total_seconds() / 60.0)))
                 total_wait_min += wait_min
-                if wait_min <= 1:
-                    status = "tight"
-                elif wait_min <= 6:
-                    status = "smooth"
-                else:
-                    status = "wait"
-
-                backup_wait_min = None
-                if len(catchable) >= 2:
-                    backup_wait_min = max(0, int(round((catchable[1][0] - ready_dt).total_seconds() / 60.0)))
-
+                status = "tight" if wait_min <= 1 else ("smooth" if wait_min <= 6 else "wait")
+                backup_wait_min = (
+                    max(0, int(round((catchable[1][0] - ready_dt).total_seconds() / 60.0)))
+                    if len(catchable) >= 2
+                    else None
+                )
                 transfer_results.append(
                     {
                         "from_leg_index": k - 1,
@@ -320,9 +329,13 @@ def compute_cascading_journeys(
                         "backup_wait_min": backup_wait_min,
                         "missed_by_min": missed_by_min,
                         "status": status,
+                        "estimated": False,
+                        "estimate_source": None,
+                        "headway_min": None,
+                        "last_official_eta_iso": None,
+                        "last_bus": None,
                     }
                 )
-
                 ride_k = int(legs[k].get("ride_min") or 0)
                 alight_dt_next = caught_dt + timedelta(minutes=ride_k) if k < len(legs) - 1 else None
                 timeline_legs.append(
@@ -342,12 +355,19 @@ def compute_cascading_journeys(
                         "platform": caught_eta.get("platform"),
                         "remark_tc": caught_eta.get("remark_tc", ""),
                         "remark_en": caught_eta.get("remark_en", ""),
+                        "estimated": False,
                     }
                 )
                 alight_dt_prev = alight_dt_next or caught_dt
-            else:
+                continue
+
+            # Beyond live official ETA window -> check official last-bus, live headway, then official timetable headway
+            last_live_dt = next_candidates[-1][0] if next_candidates else None
+            last_live_iso = last_live_dt.isoformat() if last_live_dt else None
+            sched_info = lookup_schedule_headway(timetables[k] if k < len(timetables) else None, ready_dt)
+
+            if sched_info.get("after_last_bus"):
                 all_connected = False
-                last_eta_iso = next_candidates[-1][0].isoformat() if next_candidates else None
                 transfer_results.append(
                     {
                         "from_leg_index": k - 1,
@@ -359,31 +379,113 @@ def compute_cascading_journeys(
                         "wait_min": None,
                         "backup_wait_min": None,
                         "missed_by_min": missed_by_min,
-                        "last_known_eta_iso": last_eta_iso,
-                        "status": "no_eta",
+                        "status": "after_last_bus",
+                        "estimated": False,
+                        "estimate_source": "official_timetable",
+                        "headway_min": None,
+                        "last_official_eta_iso": last_live_iso,
+                        "last_bus": sched_info.get("last_bus"),
                     }
                 )
+                timeline_legs.append(_empty_timeline_leg(k, legs[k]))
+                break
+
+            live_hw = _average_live_headway_min(next_candidates)
+            sched_hw = sched_info.get("headway_min")
+
+            projected_dt: Optional[datetime] = None
+            used_hw: Optional[int] = None
+            est_source: Optional[str] = None
+
+            if live_hw is not None and last_live_dt is not None:
+                steps = max(1, math.ceil((ready_dt - last_live_dt).total_seconds() / (live_hw * 60.0)))
+                projected_dt = last_live_dt + timedelta(minutes=steps * live_hw)
+                used_hw = live_hw
+                est_source = "live_headway"
+            elif sched_hw is not None:
+                used_hw = sched_hw
+                est_source = "official_timetable"
+                if last_live_dt is not None:
+                    steps = max(1, math.ceil((ready_dt - last_live_dt).total_seconds() / (sched_hw * 60.0)))
+                    projected_dt = last_live_dt + timedelta(minutes=steps * sched_hw)
+                else:
+                    projected_dt = ready_dt + timedelta(minutes=max(1, int(round(sched_hw / 2.0))))
+
+            if projected_dt is not None and used_hw is not None:
+                has_estimated = True
+                wait_min = max(0, int(round((projected_dt - ready_dt).total_seconds() / 60.0)))
+                total_wait_min += wait_min
+                transfer_results.append(
+                    {
+                        "from_leg_index": k - 1,
+                        "to_leg_index": k,
+                        "walk_min": walk_min,
+                        "walk_distance_m": walk_dist_m,
+                        "ready_iso": ready_dt.isoformat(),
+                        "caught_eta_iso": projected_dt.isoformat(),
+                        "wait_min": wait_min,
+                        "backup_wait_min": wait_min + used_hw,
+                        "missed_by_min": missed_by_min,
+                        "status": "estimated",
+                        "estimated": True,
+                        "estimate_source": est_source,
+                        "headway_min": used_hw,
+                        "last_official_eta_iso": last_live_iso,
+                        "last_bus": sched_info.get("last_bus"),
+                    }
+                )
+                ride_k = int(legs[k].get("ride_min") or 0)
+                alight_dt_next = projected_dt + timedelta(minutes=ride_k) if k < len(legs) - 1 else None
                 timeline_legs.append(
                     {
                         "leg_index": k,
                         "operator": legs[k]["operator"],
                         "route_key": legs[k]["route_key"],
-                        "board_eta_iso": None,
-                        "board_in_min": None,
-                        "alight_eta_iso": None,
-                        "alight_in_min": None,
-                        "ride_min": None,
+                        "board_eta_iso": projected_dt.isoformat(),
+                        "board_in_min": max(0, int(round((projected_dt - now).total_seconds() / 60.0))),
+                        "alight_eta_iso": alight_dt_next.isoformat() if alight_dt_next else None,
+                        "alight_in_min": (
+                            max(0, int(round((alight_dt_next - now).total_seconds() / 60.0)))
+                            if alight_dt_next
+                            else None
+                        ),
+                        "ride_min": ride_k if k < len(legs) - 1 else None,
                         "platform": None,
                         "remark_tc": "",
                         "remark_en": "",
+                        "estimated": True,
                     }
                 )
+                alight_dt_prev = alight_dt_next or projected_dt
+            else:
+                all_connected = False
+                transfer_results.append(
+                    {
+                        "from_leg_index": k - 1,
+                        "to_leg_index": k,
+                        "walk_min": walk_min,
+                        "walk_distance_m": walk_dist_m,
+                        "ready_iso": ready_dt.isoformat(),
+                        "caught_eta_iso": None,
+                        "wait_min": None,
+                        "backup_wait_min": None,
+                        "missed_by_min": missed_by_min,
+                        "status": "no_eta",
+                        "estimated": False,
+                        "estimate_source": None,
+                        "headway_min": None,
+                        "last_official_eta_iso": last_live_iso,
+                        "last_bus": sched_info.get("last_bus"),
+                    }
+                )
+                timeline_legs.append(_empty_timeline_leg(k, legs[k]))
                 break
 
         journeys.append(
             {
                 "option_index": opt_idx,
                 "all_connected": all_connected,
+                "has_estimated": has_estimated,
                 "total_transfer_wait_min": total_wait_min if all_connected else None,
                 "legs": timeline_legs,
                 "transfers": transfer_results,
@@ -395,6 +497,23 @@ def compute_cascading_journeys(
         "mode": mode,
         "leg_etas": leg_etas,
         "journeys": journeys,
+    }
+
+
+def _empty_timeline_leg(idx: int, leg: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "leg_index": idx,
+        "operator": leg["operator"],
+        "route_key": leg["route_key"],
+        "board_eta_iso": None,
+        "board_in_min": None,
+        "alight_eta_iso": None,
+        "alight_in_min": None,
+        "ride_min": None,
+        "platform": None,
+        "remark_tc": "",
+        "remark_en": "",
+        "estimated": False,
     }
 
 

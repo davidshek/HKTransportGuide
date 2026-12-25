@@ -15,7 +15,7 @@ import {
 const ALL_OPS = ["KMB", "CTB", "MTR", "GMB", "LRT", "MTR_BUS"];
 let leafletPromise = null;
 let mapInstance = null;
-let mapMarkers = [];
+let mapLayerGroup = null;
 
 function ensureLeaflet() {
   if (window.L) return Promise.resolve(window.L);
@@ -35,72 +35,105 @@ function ensureLeaflet() {
   return leafletPromise;
 }
 
-export async function renderNearby(container, { forceRefresh = false } = {}) {
+function approxDistM(lat1, lng1, lat2, lng2) {
+  const dLat = (lat2 - lat1) * 111320;
+  const dLng = (lng2 - lng1) * 111320 * Math.cos((lat1 * Math.PI) / 180);
+  return Math.hypot(dLat, dLng);
+}
+
+export async function renderNearby(container, { forceRefresh = false, preserveMap = false } = {}) {
   const loc = state.location;
   const locName = pickLang(loc.name_tc, loc.name_en);
 
-  container.innerHTML = `
-    <div class="card">
-      <div class="row-between mb-8">
-        <div>
-          <div class="fw-700">📍 ${esc(locName)}</div>
-          <div class="muted mono">${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}</div>
+  if (!preserveMap || !container.querySelector("#nearby-list")) {
+    if (mapInstance) {
+      mapInstance.remove();
+      mapInstance = null;
+      mapLayerGroup = null;
+    }
+
+    container.innerHTML = `
+      <div class="card">
+        <div class="row-between mb-8">
+          <div>
+            <div class="fw-700" id="nearby-loc-title">📍 ${esc(locName)}</div>
+            <div class="muted mono" id="nearby-loc-coords">${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}</div>
+          </div>
+          <div class="row">
+            <button type="button" class="btn btn-sm" id="btn-gps">🎯 ${esc(t("use_gps"))}</button>
+            <button type="button" class="btn btn-sm ${state.showMap ? "btn-primary" : ""}" id="btn-toggle-map">
+              🗺️ ${esc(state.showMap ? t("map_hide") : t("map_show"))}
+            </button>
+          </div>
         </div>
-        <div class="row">
-          <button type="button" class="btn btn-sm" id="btn-gps">🎯 ${esc(t("use_gps"))}</button>
-          <button type="button" class="btn btn-sm ${state.showMap ? "btn-primary" : ""}" id="btn-toggle-map">
-            🗺️ ${esc(state.showMap ? t("map_hide") : t("map_show"))}
-          </button>
+
+        <div class="row mb-8">
+          <input id="nearby-place-input" class="input" placeholder="${esc(t("place_placeholder"))}" />
+          <button type="button" class="btn btn-sm" id="btn-place-go">🔍</button>
         </div>
-      </div>
+        <div id="nearby-place-results"></div>
 
-      <div class="row mb-8">
-        <input id="nearby-place-input" class="input" placeholder="${esc(t("place_placeholder"))}" />
-        <button type="button" class="btn btn-sm" id="btn-place-go">🔍</button>
-      </div>
-      <div id="nearby-place-results"></div>
-
-      <div class="chip-row" id="preset-loc-row">
-        ${PRESET_LOCATIONS.map(
-          (p, i) => `
-          <button type="button" class="chip ${Math.abs(p.lat - loc.lat) < 0.001 && Math.abs(p.lng - loc.lng) < 0.001 ? "active" : ""}" data-preset-idx="${i}">
-            ${esc(pickLang(p.name_tc, p.name_en))}
-          </button>`
-        ).join("")}
-      </div>
-
-      <div class="row-between" style="flex-wrap:wrap;gap:6px">
-        <div class="chip-row" style="margin:0;padding:0">
-          <button type="button" class="chip ${state.nearbyOperators.length === 0 ? "active" : ""}" data-op="ALL">${esc(t("all_ops"))}</button>
-          ${ALL_OPS.map(
-            (op) => `
-            <button type="button" class="chip ${state.nearbyOperators.includes(op) ? "active" : ""}" data-op="${op}">
-              ${esc(opLabel(op))}
+        <div class="chip-row" id="preset-loc-row">
+          ${PRESET_LOCATIONS.map(
+            (p, i) => `
+            <button type="button" class="chip ${Math.abs(p.lat - loc.lat) < 0.001 && Math.abs(p.lng - loc.lng) < 0.001 ? "active" : ""}" data-preset-idx="${i}">
+              ${esc(pickLang(p.name_tc, p.name_en))}
             </button>`
           ).join("")}
         </div>
-        <div class="row">
-          ${[300, 500, 800]
-            .map(
-              (r) => `<button type="button" class="btn btn-sm ${state.radius === r ? "btn-primary" : ""}" data-radius="${r}">${r}m</button>`
-            )
-            .join("")}
+
+        <div class="row-between" style="flex-wrap:wrap;gap:6px">
+          <div class="chip-row" style="margin:0;padding:0">
+            <button type="button" class="chip ${state.nearbyOperators.length === 0 ? "active" : ""}" data-op="ALL">${esc(t("all_ops"))}</button>
+            ${ALL_OPS.map(
+              (op) => `
+              <button type="button" class="chip ${state.nearbyOperators.includes(op) ? "active" : ""}" data-op="${op}">
+                ${esc(opLabel(op))}
+              </button>`
+            ).join("")}
+          </div>
+          <div class="row">
+            ${[300, 500, 800]
+              .map(
+                (r) => `<button type="button" class="btn btn-sm ${state.radius === r ? "btn-primary" : ""}" data-radius="${r}">${r}m</button>`
+              )
+              .join("")}
+          </div>
         </div>
       </div>
-    </div>
 
-    ${state.showMap ? `<div id="nearby-mini-map" class="mini-map-wrap"></div>` : ""}
-    <div id="nearby-list"><div class="empty-state">${esc(t("loading"))}</div></div>
-  `;
+      ${
+        state.showMap
+          ? `
+          <div class="mini-map-container">
+            <div id="nearby-mini-map" class="mini-map-wrap"></div>
+            <div class="map-crosshair" aria-hidden="true"></div>
+            <button type="button" id="btn-search-map-area" class="map-search-area-btn hidden">
+              🔍 ${esc(t("search_this_area"))}
+            </button>
+            <div class="map-hint-bar">${esc(t("map_tap_hint"))}</div>
+          </div>`
+          : ""
+      }
+      <div id="nearby-list"><div class="empty-state">${esc(t("loading"))}</div></div>
+    `;
 
-  bindNearbyControls(container);
+    bindNearbyControls(container);
+  } else {
+    const tEl = container.querySelector("#nearby-loc-title");
+    const cEl = container.querySelector("#nearby-loc-coords");
+    if (tEl) tEl.textContent = `📍 ${locName}`;
+    if (cEl) cEl.textContent = `${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}`;
+    const list = container.querySelector("#nearby-list");
+    if (list) list.innerHTML = `<div class="empty-state">${esc(t("loading"))}</div>`;
+  }
 
   try {
     const data = await api.nearby(loc.lat, loc.lng, state.radius, state.nearbyOperators, forceRefresh);
     state.nearbyData = data;
     renderStopList(container, data.stops || []);
     if (state.showMap) {
-      renderMiniMap(container, loc, data.stops || []);
+      await renderMiniMap(container, loc, data.stops || [], preserveMap);
     }
   } catch (err) {
     const list = container.querySelector("#nearby-list");
@@ -136,6 +169,7 @@ function bindNearbyControls(container) {
     if (!state.showMap && mapInstance) {
       mapInstance.remove();
       mapInstance = null;
+      mapLayerGroup = null;
     }
     renderNearby(container);
   };
@@ -215,7 +249,7 @@ function bindNearbyControls(container) {
     btn.onclick = () => {
       state.radius = Number(btn.dataset.radius);
       savePref("radius", state.radius);
-      renderNearby(container);
+      renderNearby(container, { preserveMap: state.showMap });
     };
   });
 }
@@ -322,27 +356,69 @@ function renderStopList(container, stops) {
   });
 }
 
-async function renderMiniMap(container, loc, stops) {
+async function renderMiniMap(container, loc, stops, keepView = false) {
   const mapEl = container.querySelector("#nearby-mini-map");
+  const areaBtn = container.querySelector("#btn-search-map-area");
   if (!mapEl) return;
+
   try {
     const L = await ensureLeaflet();
-    if (mapInstance) {
-      mapInstance.remove();
-      mapInstance = null;
+    if (!mapInstance) {
+      mapInstance = L.map(mapEl, { zoomControl: true }).setView([loc.lat, loc.lng], 16);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        attribution: "&copy; OpenStreetMap",
+        maxZoom: 19,
+      }).addTo(mapInstance);
+      mapLayerGroup = L.layerGroup().addTo(mapInstance);
+
+      mapInstance.on("moveend", () => {
+        if (!areaBtn || !mapInstance) return;
+        const c = mapInstance.getCenter();
+        const moved = approxDistM(state.location.lat, state.location.lng, c.lat, c.lng);
+        areaBtn.classList.toggle("hidden", moved < 35);
+      });
+
+      mapInstance.on("click", (e) => {
+        const { lat, lng } = e.latlng;
+        mapInstance.panTo([lat, lng]);
+        state.location = {
+          name_tc: `地圖位置 (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+          name_en: `Map Point (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+          lat: Number(lat.toFixed(6)),
+          lng: Number(lng.toFixed(6)),
+        };
+        savePref("location", state.location);
+        if (areaBtn) areaBtn.classList.add("hidden");
+        renderNearby(container, { forceRefresh: true, preserveMap: true });
+      });
+
+      if (areaBtn) {
+        areaBtn.onclick = () => {
+          const c = mapInstance.getCenter();
+          state.location = {
+            name_tc: `地圖區域 (${c.lat.toFixed(4)}, ${c.lng.toFixed(4)})`,
+            name_en: `Map Area (${c.lat.toFixed(4)}, ${c.lng.toFixed(4)})`,
+            lat: Number(c.lat.toFixed(6)),
+            lng: Number(c.lng.toFixed(6)),
+          };
+          savePref("location", state.location);
+          areaBtn.classList.add("hidden");
+          renderNearby(container, { forceRefresh: true, preserveMap: true });
+        };
+      }
+    } else if (!keepView) {
+      mapInstance.setView([loc.lat, loc.lng], mapInstance.getZoom());
     }
-    mapInstance = L.map(mapEl, { zoomControl: true }).setView([loc.lat, loc.lng], 16);
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: "&copy; OpenStreetMap",
-      maxZoom: 19,
-    }).addTo(mapInstance);
+
+    if (areaBtn) areaBtn.classList.add("hidden");
+    mapLayerGroup.clearLayers();
 
     L.circle([loc.lat, loc.lng], {
       radius: state.radius,
       color: "#0284c7",
       fillOpacity: 0.08,
       weight: 1.5,
-    }).addTo(mapInstance);
+    }).addTo(mapLayerGroup);
 
     L.circleMarker([loc.lat, loc.lng], {
       radius: 7,
@@ -351,10 +427,9 @@ async function renderMiniMap(container, loc, stops) {
       fillColor: "#0284c7",
       fillOpacity: 1,
     })
-      .addTo(mapInstance)
+      .addTo(mapLayerGroup)
       .bindPopup(esc(pickLang(loc.name_tc, loc.name_en)));
 
-    mapMarkers = [];
     for (const s of stops) {
       if (s.lat == null || s.lng == null) continue;
       const color = routeColor(s.operator);
@@ -364,10 +439,11 @@ async function renderMiniMap(container, loc, stops) {
         weight: 2,
         fillColor: color,
         fillOpacity: 0.95,
-      }).addTo(mapInstance);
+      }).addTo(mapLayerGroup);
 
       m.bindTooltip(`${opLabel(s.operator)} · ${pickLang(s.name_tc, s.name_en)} (${s.distance_m}m)`);
-      m.on("click", () => {
+      m.on("click", (ev) => {
+        L.DomEvent.stopPropagation(ev);
         const card = document.getElementById(`stop-card-${s.operator}-${s.stop_id}`);
         if (card) {
           document.querySelectorAll(".stop-card.highlighted").forEach((c) => c.classList.remove("highlighted"));
@@ -375,7 +451,6 @@ async function renderMiniMap(container, loc, stops) {
           card.scrollIntoView({ behavior: "smooth", block: "center" });
         }
       });
-      mapMarkers.push(m);
     }
   } catch {
     mapEl.innerHTML = `<div class="empty-state">地圖載入失敗（請檢查網絡連線）</div>`;

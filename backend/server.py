@@ -1,16 +1,20 @@
 """HTTP REST API and PWA static file server for HKTransportGuide."""
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
 import mimetypes
 from pathlib import Path
+import socketserver
 from typing import Any, Dict, Optional
 import urllib.parse
 
 from .config import DB_PATH, FRONTEND_DIR, HOST, PORT
 from .db import Database
+from .providers import kmb as kmb_provider
+from .providers import mtr_bus as mtr_bus_provider
 from .providers.base import search_hk_places
 from .services.eta_service import EtaService
 from .services.nearby import get_nearby_stops_with_etas
@@ -307,6 +311,61 @@ class HKTGRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(res)
                 return
 
+            # /api/routes/<operator>/<route_key>/timetable
+            if len(parts) == 5 and parts[0] == "api" and parts[1] == "routes" and parts[4] == "timetable":
+                op = parts[2].upper()
+                rk = parts[3]
+                route = self.ctx.db.get_route(op, rk)
+                if not route:
+                    self._send_error_json(404, "Route not found")
+                    return
+                gtfs_rid = str(route["extra"].get("route_id") or "") or None
+                tt = self.ctx.db.get_route_timetable(op, route["route_code"], route["direction"], gtfs_route_id=gtfs_rid)
+                self._send_json({"operator": op, "route_key": rk, "timetable": tt})
+                return
+
+            # /api/routes/<operator>/<route_key>/etas (all stops live ETA along a route)
+            if len(parts) == 5 and parts[0] == "api" and parts[1] == "routes" and parts[4] == "etas":
+                op = parts[2].upper()
+                rk = parts[3]
+                refresh = (qs.get("refresh") or ["0"])[0] == "1"
+                res = self.ctx.sync_manager.ensure_route_stops(op, rk)
+                route = res["route"]
+                stops = res["stops"]
+                if not route:
+                    self._send_error_json(404, "Route not found")
+                    return
+                by_stop: Dict[str, Any] = {}
+                if op == "KMB":
+                    by_seq = kmb_provider.get_route_all_etas(route["route_code"], route["direction"], route["service_type"])
+                    for s in stops:
+                        by_stop[s["stop_id"]] = by_seq.get(s["seq"], [])[:3]
+                elif op == "MTR_BUS":
+                    all_etas = mtr_bus_provider.get_route_stop_etas(
+                        route["route_code"],
+                        stop_id="",
+                        direction=route["direction"],
+                        route_key=rk,
+                        dest_tc=route["dest_tc"],
+                        dest_en=route["dest_en"],
+                    )
+                    for e in all_etas:
+                        by_stop.setdefault(e["stop_id"], []).append(e)
+                else:
+                    with ThreadPoolExecutor(max_workers=8) as pool:
+                        futs = {
+                            pool.submit(self.ctx.eta_service.get_route_stop_etas, op, res["route_key"], s["stop_id"], refresh): s["stop_id"]
+                            for s in stops[:45]
+                        }
+                        for fut in as_completed(futs):
+                            sid = futs[fut]
+                            try:
+                                by_stop[sid] = fut.result()[:3]
+                            except Exception:
+                                by_stop[sid] = []
+                self._send_json({"operator": op, "route_key": res["route_key"], "by_stop": by_stop})
+                return
+
             # /api/eta/stop/<operator>/<stop_id>
             if len(parts) == 5 and parts[:3] == ["api", "eta", "stop"]:
                 op = parts[3].upper()
@@ -363,9 +422,6 @@ class HKTGRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         self.wfile.write(raw)
-
-
-import socketserver
 
 
 class ReusableThreadingHTTPServer(ThreadingHTTPServer):

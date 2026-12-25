@@ -7,7 +7,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from ..db import Database
-from ..providers import ctb, gmb, kmb, lrt, mtr, mtr_bus
+from ..providers import ctb, gmb, gtfs_timetable, kmb, lrt, mtr, mtr_bus
 
 logger = logging.getLogger("hktg.sync")
 
@@ -55,6 +55,8 @@ class SyncManager:
                 tier1_tasks.append(("CTB", ctb.sync_routes))
             if force or self.db.count_operator_records("GMB")["routes"] == 0:
                 tier1_tasks.append(("GMB", gmb.sync_route_catalog))
+            if force or self.db.count_timetables() == 0:
+                tier1_tasks.append(("TIMETABLES", gtfs_timetable.sync_timetables))
 
             if tier1_tasks:
                 with ThreadPoolExecutor(max_workers=len(tier1_tasks)) as pool:

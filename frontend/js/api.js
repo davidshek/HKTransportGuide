@@ -66,6 +66,10 @@ const serverApi = {
   },
   routeStops: (operator, routeKey) =>
     req(`./api/routes/${encodeURIComponent(operator)}/${encodeURIComponent(routeKey)}/stops`),
+  routeTimetable: (operator, routeKey) =>
+    req(`./api/routes/${encodeURIComponent(operator)}/${encodeURIComponent(routeKey)}/timetable`),
+  routeAllEtas: (operator, routeKey, refresh = false) =>
+    req(`./api/routes/${encodeURIComponent(operator)}/${encodeURIComponent(routeKey)}/etas?refresh=${refresh ? "1" : "0"}`),
   stopEta: (operator, stopId, refresh = false) =>
     req(`./api/eta/stop/${encodeURIComponent(operator)}/${encodeURIComponent(stopId)}?refresh=${refresh ? "1" : "0"}`),
   batchEta: (items, refresh = false) =>

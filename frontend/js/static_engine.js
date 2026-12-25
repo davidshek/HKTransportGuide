@@ -29,6 +29,7 @@ let catalogPromise = null;
 const catalog = {
   loaded: false,
   manifest: null,
+  timetables: {},
   stopsByOp: {}, // op -> Map(stop_id -> stopObj)
   routesByOp: {}, // op -> Map(route_key -> routeObj)
   routeStopsByOp: {}, // op -> Map(route_key -> [stop_id...])
@@ -55,12 +56,104 @@ function estimateWalkMin(distM) {
   return Math.max(1, base + (distM > 50 ? 1 : 0));
 }
 
-function estimateRideMin(distM, stopCount, operator) {
-  const speed = MODE_SPEED_KMH[operator] || 18;
-  const winding = MODE_WINDING[operator] || 1.24;
-  const dwell = MODE_DWELL_MIN[operator] || 0.3;
-  const effKm = (Math.max(0, distM) * winding) / 1000;
-  return Math.max(1, Math.round((effKm / speed) * 60 + Math.max(0, stopCount - 1) * dwell));
+function estimateSegmentedRideMin(stopsSegment, operator) {
+  const pts = (stopsSegment || []).filter((s) => s.lat != null && s.lng != null);
+  if (pts.length < 2) return Math.max(1, (stopsSegment || []).length);
+  const op = (operator || "KMB").toUpperCase();
+  const dwell = MODE_DWELL_MIN[op] || 0.3;
+  let totalMin = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const d = haversineM(pts[i].lat, pts[i].lng, pts[i + 1].lat, pts[i + 1].lng);
+    if (op === "MTR") {
+      totalMin += ((d * 1.08) / 1000 / 45) * 60 + dwell;
+    } else if (op === "LRT") {
+      totalMin += ((d * 1.12) / 1000 / 20) * 60 + dwell;
+    } else {
+      let speed = 18;
+      let winding = 1.24;
+      if (d >= 2000) {
+        speed = 52;
+        winding = 1.14;
+      } else if (d >= 800) {
+        speed = 32;
+        winding = 1.18;
+      }
+      totalMin += ((d * winding) / 1000 / speed) * 60 + dwell;
+    }
+  }
+  return Math.max(1, Math.round(Math.max(1, totalMin - dwell)));
+}
+
+function hhmmToMin(str) {
+  if (!str) return null;
+  const parts = String(str).split(":");
+  if (parts.length < 2) return null;
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  return Number.isNaN(h) || Number.isNaN(m) ? null : h * 60 + m;
+}
+
+function getTimetableForRoute(op, route) {
+  if (!route) return null;
+  const ttMap = catalog.timetables || {};
+  let entry = null;
+  if (op === "GMB") {
+    const rid = route.extra?.route_id || route.route_key.split(":")[0];
+    const rseq = route.extra?.route_seq || route.direction || "1";
+    entry = ttMap[`GMB:${rid}:${rseq}`] || ttMap[`GMB:${rid}:1`];
+  } else {
+    const rc = String(route.route_code || "").toUpperCase();
+    const dir = String(route.direction || "O").toUpperCase();
+    entry = ttMap[`${op}:${rc}:${dir}`] || ttMap[`${op}:${rc}:O`] || ttMap[`${op}:${rc}:I`];
+  }
+  if (!entry) return null;
+  return {
+    operator: op,
+    route_code: route.route_code,
+    direction: route.direction,
+    full_fare: entry.f ?? null,
+    schedule: entry.s || {},
+    source: "HKSAR Transport Department GTFS (static.data.gov.hk/td/pt-headway-en/gtfs.zip)",
+  };
+}
+
+function lookupScheduleHeadway(tt, dtMs) {
+  if (!tt?.schedule) return { headway_min: null, after_last_bus: false, last_bus: null };
+  // Compute HK (UTC+8) weekday and minute-of-day
+  const hkDate = new Date(dtMs + 8 * 3600000);
+  const wd = hkDate.getUTCDay(); // 0=Sun, 6=Sat
+  const dayKey = wd === 0 ? "holiday" : wd === 6 ? "saturday" : "weekday";
+  const day = tt.schedule[dayKey] || tt.schedule.weekday;
+  if (!day) return { headway_min: null, after_last_bus: false, last_bus: null };
+
+  const curMin = hkDate.getUTCHours() * 60 + hkDate.getUTCMinutes();
+  const firstM = hhmmToMin(day.first);
+  const lastM = hhmmToMin(day.last);
+  let adjCur = curMin;
+  let afterLast = false;
+  if (firstM !== null && curMin < firstM) {
+    if (lastM !== null && lastM >= 1440 && curMin + 1440 <= lastM + 15) {
+      adjCur = curMin + 1440;
+    } else if (curMin < firstM - 15) {
+      afterLast = true;
+    }
+  } else if (lastM !== null && curMin > lastM + 15) {
+    afterLast = true;
+  }
+  let hw = null;
+  for (const p of day.periods || []) {
+    const st = hhmmToMin(p.start);
+    const et = hhmmToMin(p.end);
+    if (st !== null && et !== null && adjCur >= st && adjCur <= et) {
+      hw = Math.round((p.min_hw + p.max_hw) / 2);
+      break;
+    }
+  }
+  if (hw === null && !afterLast && (day.periods || []).length) {
+    const lp = day.periods[day.periods.length - 1];
+    hw = Math.round((lp.min_hw + lp.max_hw) / 2);
+  }
+  return { headway_min: hw, after_last_bus: afterLast, last_bus: day.last || null };
 }
 
 function hk80ToWgs84(easting, northing) {
@@ -105,64 +198,75 @@ async function ensureCatalog() {
   if (catalogPromise) return catalogPromise;
 
   catalogPromise = (async () => {
-    const manifestResp = await fetch("./static-data/manifest.json");
+    const manifestResp = await fetch("./static-data/manifest.json", { cache: "no-store" });
     if (!manifestResp.ok) throw new Error("Static transit catalog not found");
     catalog.manifest = await manifestResp.json();
 
-    await Promise.all(
-      OPS.map(async (op) => {
-        const meta = catalog.manifest.operators?.[op];
-        const stopsMap = new Map();
-        const routesMap = new Map();
-        const rsMap = new Map();
-        const srMap = new Map();
-        catalog.stopsByOp[op] = stopsMap;
-        catalog.routesByOp[op] = routesMap;
-        catalog.routeStopsByOp[op] = rsMap;
-        catalog.stopRoutesByOp[op] = srMap;
-        if (!meta?.file) return;
+    const loaders = OPS.map(async (op) => {
+      const meta = catalog.manifest.operators?.[op];
+      const stopsMap = new Map();
+      const routesMap = new Map();
+      const rsMap = new Map();
+      const srMap = new Map();
+      catalog.stopsByOp[op] = stopsMap;
+      catalog.routesByOp[op] = routesMap;
+      catalog.routeStopsByOp[op] = rsMap;
+      catalog.stopRoutesByOp[op] = srMap;
+      if (!meta?.file) return;
 
-        try {
-          const resp = await fetch(`./static-data/${meta.file}`);
-          if (!resp.ok) return;
-          const data = await resp.json();
-          for (const [sid, arr] of Object.entries(data.stops || {})) {
-            stopsMap.set(sid, {
-              operator: op,
-              stop_id: sid,
-              name_tc: arr[0] || sid,
-              name_en: arr[1] || sid,
-              lat: arr[2],
-              lng: arr[3],
-              extra: {},
-            });
-          }
-          for (const r of data.routes || []) {
-            const routeObj = {
-              operator: op,
-              route_key: r[0],
-              route_code: r[1],
-              direction: r[2],
-              service_type: r[3],
-              orig_tc: r[4],
-              orig_en: r[5],
-              dest_tc: r[6],
-              dest_en: r[7],
-              extra: r[8] || {},
-            };
-            routesMap.set(routeObj.route_key, routeObj);
-            const sids = r[9] || [];
-            rsMap.set(routeObj.route_key, sids);
-            for (const sid of sids) {
-              if (!srMap.has(sid)) srMap.set(sid, []);
-              srMap.get(sid).push(routeObj);
-            }
-          }
-        } catch {
-          // ignore individual operator load failure
+      try {
+        const resp = await fetch(`./static-data/${meta.file}`, { cache: "no-store" });
+        if (!resp.ok) return;
+        const data = await resp.json();
+        for (const [sid, arr] of Object.entries(data.stops || {})) {
+          stopsMap.set(sid, {
+            operator: op,
+            stop_id: sid,
+            name_tc: arr[0] || sid,
+            name_en: arr[1] || sid,
+            lat: arr[2],
+            lng: arr[3],
+            extra: {},
+          });
         }
-      })
-    );
+        for (const r of data.routes || []) {
+          const routeObj = {
+            operator: op,
+            route_key: r[0],
+            route_code: r[1],
+            direction: r[2],
+            service_type: r[3],
+            orig_tc: r[4],
+            orig_en: r[5],
+            dest_tc: r[6],
+            dest_en: r[7],
+            extra: r[8] || {},
+          };
+          routesMap.set(routeObj.route_key, routeObj);
+          const sids = r[9] || [];
+          rsMap.set(routeObj.route_key, sids);
+          for (const sid of sids) {
+            if (!srMap.has(sid)) srMap.set(sid, []);
+            srMap.get(sid).push(routeObj);
+          }
+        }
+      } catch {
+        // ignore individual operator load failure
+      }
+    });
+
+    if (catalog.manifest.timetables?.file) {
+      loaders.push(
+        fetch(`./static-data/${catalog.manifest.timetables.file}`, { cache: "no-store" })
+          .then((r) => (r.ok ? r.json() : {}))
+          .then((data) => {
+            catalog.timetables = data || {};
+          })
+          .catch(() => {})
+      );
+    }
+
+    await Promise.all(loaders);
 
     catalog.loaded = true;
     return catalog;
@@ -742,13 +846,13 @@ function matchStopPairs(eligibleA, eligibleB, maxWalkM, allStopsA, boardSeqA, op
         const dist = haversineM(sa.lat, sa.lng, sb.lat, sb.lng);
         if (dist <= radius) {
           const startSeq = boardSeqA ?? (allStopsA[0]?.seq || 1);
-          const { dist: rideDist, hops } = cumulativeRouteDist(allStopsA, startSeq, sa.seq);
+          const segStops = allStopsA.filter((s) => s.seq >= startSeq && s.seq <= sa.seq && s.lat != null && s.lng != null);
           found.push({
             alight_stop: sa,
             board_stop: sb,
             walk_distance_m: Math.round(dist),
             estimated_walk_min: estimateWalkMin(dist),
-            estimated_ride_min: estimateRideMin(rideDist, hops, opA),
+            estimated_ride_min: estimateSegmentedRideMin(segStops, opA),
             exact_overlap: dist <= 30 || (sa.name_tc === sb.name_tc && dist <= 120),
           });
         }
@@ -973,6 +1077,72 @@ export const staticApi = {
     return ensureRouteStopsStatic(operator.toUpperCase(), routeKey);
   },
 
+  async routeTimetable(operator, routeKey) {
+    await ensureCatalog();
+    const op = operator.toUpperCase();
+    const route = catalog.routesByOp[op]?.get(routeKey);
+    return {
+      operator: op,
+      route_key: routeKey,
+      timetable: getTimetableForRoute(op, route),
+    };
+  },
+
+  async routeAllEtas(operator, routeKey, refresh = false) {
+    const op = operator.toUpperCase();
+    const res = await ensureRouteStopsStatic(op, routeKey);
+    const route = res.route;
+    const stops = res.stops || [];
+    const byStop = {};
+    if (!route) return { operator: op, route_key: routeKey, by_stop: byStop };
+
+    if (op === "KMB") {
+      try {
+        const data = await fetchJson(
+          `https://data.etabus.gov.hk/v1/transport/kmb/route-eta/${encodeURIComponent(route.route_code)}/${encodeURIComponent(route.service_type || "1")}`
+        );
+        const bySeq = new Map();
+        for (const it of data.data || []) {
+          if (String(it.dir || "").toUpperCase() !== String(route.direction || "").toUpperCase()) continue;
+          const seq = Number(it.seq || 0);
+          if (!seq) continue;
+          const { eta_iso, eta_min } = parseIsoEta(it.eta);
+          if (!bySeq.has(seq)) bySeq.set(seq, []);
+          bySeq.get(seq).push({
+            operator: "KMB",
+            route_code: route.route_code,
+            route_key: res.route_key,
+            direction: route.direction,
+            eta_iso,
+            eta_min,
+            platform: null,
+            remark_tc: it.rmk_tc || "",
+            remark_en: it.rmk_en || "",
+            seq: Number(it.eta_seq || 1),
+          });
+        }
+        for (const s of stops) {
+          byStop[s.stop_id] = sortEtas(bySeq.get(s.seq) || []).slice(0, 3);
+        }
+      } catch {
+        // ignore
+      }
+    } else if (op === "MTR_BUS") {
+      const all = await fetchMtrBusSchedule(route.route_code, null, route.direction, res.route_key, route.dest_tc, route.dest_en).catch(() => []);
+      for (const e of all) {
+        if (!byStop[e.stop_id]) byStop[e.stop_id] = [];
+        if (byStop[e.stop_id].length < 3) byStop[e.stop_id].push(e);
+      }
+    } else {
+      await Promise.all(
+        stops.slice(0, 45).map(async (s) => {
+          byStop[s.stop_id] = (await fetchRouteStopEtas(op, res.route_key, s.stop_id, refresh).catch(() => [])).slice(0, 3);
+        })
+      );
+    }
+    return { operator: op, route_key: res.route_key, by_stop: byStop };
+  },
+
   async stopEta(operator, stopId, refresh = false) {
     await ensureCatalog();
     const op = operator.toUpperCase();
@@ -1084,6 +1254,7 @@ export const staticApi = {
       const transferResults = [];
       let totalWait = 0;
       let allConnected = true;
+      let hasEstimated = false;
 
       for (let k = 1; k < legs.length; k++) {
         const walkMin = Math.max(0, Number(transfers[k - 1]?.walk_min || 0));
@@ -1116,6 +1287,11 @@ export const staticApi = {
             backup_wait_min: backupWait,
             missed_by_min: missedBy,
             status,
+            estimated: false,
+            estimate_source: null,
+            headway_min: null,
+            last_official_eta_iso: null,
+            last_bus: null,
           });
 
           const rideK = Number(legs[k].ride_min || 0);
@@ -1132,9 +1308,21 @@ export const staticApi = {
             platform: caught.eta.platform || null,
             remark_tc: caught.eta.remark_tc || "",
             remark_en: caught.eta.remark_en || "",
+            estimated: false,
           });
           prevAlightMs = alightNextMs || caught.ms;
-        } else {
+          continue;
+        }
+
+        // Beyond live ETA window -> project from live headway or official TD timetable, or warn after last bus
+        const lastLiveMs = nextList.length ? nextList[nextList.length - 1].ms : null;
+        const lastLiveIso = lastLiveMs ? new Date(lastLiveMs).toISOString() : null;
+        const legOp = String(legs[k].operator || "").toUpperCase();
+        const legRoute = catalog.routesByOp[legOp]?.get(String(legs[k].route_key));
+        const tt = getTimetableForRoute(legOp, legRoute);
+        const schedInfo = lookupScheduleHeadway(tt, readyMs);
+
+        if (schedInfo.after_last_bus) {
           allConnected = false;
           transferResults.push({
             from_leg_index: k - 1,
@@ -1146,7 +1334,12 @@ export const staticApi = {
             wait_min: null,
             backup_wait_min: null,
             missed_by_min: missedBy,
-            status: "no_eta",
+            status: "after_last_bus",
+            estimated: false,
+            estimate_source: "official_timetable",
+            headway_min: null,
+            last_official_eta_iso: lastLiveIso,
+            last_bus: schedInfo.last_bus,
           });
           timelineLegs.push({
             leg_index: k,
@@ -1160,6 +1353,108 @@ export const staticApi = {
             platform: null,
             remark_tc: "",
             remark_en: "",
+            estimated: false,
+          });
+          break;
+        }
+
+        const gaps = [];
+        for (let gi = 0; gi < nextList.length - 1; gi++) {
+          const dm = (nextList[gi + 1].ms - nextList[gi].ms) / 60000;
+          if (dm >= 2 && dm <= 120) gaps.push(dm);
+        }
+        const liveHw = gaps.length ? Math.max(2, Math.round(gaps.reduce((a, b) => a + b, 0) / gaps.length)) : null;
+
+        let projMs = null;
+        let usedHw = null;
+        let estSource = null;
+
+        if (liveHw && lastLiveMs) {
+          const steps = Math.max(1, Math.ceil((readyMs - lastLiveMs) / (liveHw * 60000)));
+          projMs = lastLiveMs + steps * liveHw * 60000;
+          usedHw = liveHw;
+          estSource = "live_headway";
+        } else if (schedInfo.headway_min) {
+          usedHw = schedInfo.headway_min;
+          estSource = "official_timetable";
+          if (lastLiveMs) {
+            const steps = Math.max(1, Math.ceil((readyMs - lastLiveMs) / (usedHw * 60000)));
+            projMs = lastLiveMs + steps * usedHw * 60000;
+          } else {
+            projMs = readyMs + Math.max(1, Math.round(usedHw / 2)) * 60000;
+          }
+        }
+
+        if (projMs && usedHw) {
+          hasEstimated = true;
+          const waitMin = Math.max(0, Math.round((projMs - readyMs) / 60000));
+          totalWait += waitMin;
+          transferResults.push({
+            from_leg_index: k - 1,
+            to_leg_index: k,
+            walk_min: walkMin,
+            walk_distance_m: walkDist,
+            ready_iso: new Date(readyMs).toISOString(),
+            caught_eta_iso: new Date(projMs).toISOString(),
+            wait_min: waitMin,
+            backup_wait_min: waitMin + usedHw,
+            missed_by_min: missedBy,
+            status: "estimated",
+            estimated: true,
+            estimate_source: estSource,
+            headway_min: usedHw,
+            last_official_eta_iso: lastLiveIso,
+            last_bus: schedInfo.last_bus,
+          });
+          const rideK = Number(legs[k].ride_min || 0);
+          const alightNextMs = k < legs.length - 1 ? projMs + rideK * 60000 : null;
+          timelineLegs.push({
+            leg_index: k,
+            operator: legs[k].operator,
+            route_key: legs[k].route_key,
+            board_eta_iso: new Date(projMs).toISOString(),
+            board_in_min: Math.max(0, Math.round((projMs - nowMs) / 60000)),
+            alight_eta_iso: alightNextMs ? new Date(alightNextMs).toISOString() : null,
+            alight_in_min: alightNextMs ? Math.max(0, Math.round((alightNextMs - nowMs) / 60000)) : null,
+            ride_min: k < legs.length - 1 ? rideK : null,
+            platform: null,
+            remark_tc: "",
+            remark_en: "",
+            estimated: true,
+          });
+          prevAlightMs = alightNextMs || projMs;
+        } else {
+          allConnected = false;
+          transferResults.push({
+            from_leg_index: k - 1,
+            to_leg_index: k,
+            walk_min: walkMin,
+            walk_distance_m: walkDist,
+            ready_iso: new Date(readyMs).toISOString(),
+            caught_eta_iso: null,
+            wait_min: null,
+            backup_wait_min: null,
+            missed_by_min: missedBy,
+            status: "no_eta",
+            estimated: false,
+            estimate_source: null,
+            headway_min: null,
+            last_official_eta_iso: lastLiveIso,
+            last_bus: schedInfo.last_bus,
+          });
+          timelineLegs.push({
+            leg_index: k,
+            operator: legs[k].operator,
+            route_key: legs[k].route_key,
+            board_eta_iso: null,
+            board_in_min: null,
+            alight_eta_iso: null,
+            alight_in_min: null,
+            ride_min: null,
+            platform: null,
+            remark_tc: "",
+            remark_en: "",
+            estimated: false,
           });
           break;
         }
@@ -1168,6 +1463,7 @@ export const staticApi = {
       return {
         option_index: optIdx,
         all_connected: allConnected,
+        has_estimated: hasEstimated,
         total_transfer_wait_min: allConnected ? totalWait : null,
         legs: timelineLegs,
         transfers: transferResults,

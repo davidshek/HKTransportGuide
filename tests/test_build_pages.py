@@ -2,6 +2,9 @@
 
 import json
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -46,7 +49,7 @@ class TestBuildPages(unittest.TestCase):
             self.assertIn("./manifest.json", html)
 
             sw = (out_dir / "sw.js").read_text(encoding="utf-8")
-            self.assertIn("hktg-shell-v7", sw)
+            self.assertIn("hktg-shell-v8", sw)
             self.assertIn("./js/icons.js", sw)
             self.assertIn('url.pathname.includes("/static-data/")', sw)
             self.assertNotIn('fetch(event.request, { cache: "no-store" })', sw)
@@ -67,6 +70,40 @@ class TestBuildPages(unittest.TestCase):
                         continue
                     text = p.read_text(encoding="utf-8", errors="ignore")
                     self.assertNotIn("/Users/", text, f"Hardcoded local path found in {p}")
+
+    def test_frontend_js_syntax_and_no_duplicate_functions(self):
+        project_root = Path(__file__).resolve().parent.parent
+        js_files = sorted((project_root / "frontend").rglob("*.js"))
+        self.assertTrue(js_files)
+
+        jsc_path = Path("/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc")
+        node_bin = shutil.which("node")
+
+        for p in js_files:
+            src = p.read_text(encoding="utf-8")
+            # Cross-platform top-level duplicate function guard (column 0 declarations)
+            top_fns = re.findall(r"^(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(", src, flags=re.MULTILINE)
+            dups = sorted({fn for fn in top_fns if top_fns.count(fn) > 1})
+            self.assertEqual(dups, [], f"Duplicate top-level function(s) in {p.name}: {dups}")
+
+            is_sw = p.name == "sw.js"
+            if jsc_path.exists():
+                check_fn = "checkScriptSyntax" if is_sw else "checkModuleSyntax"
+                code = f"try {{ {check_fn}({json.dumps(src)}); }} catch (e) {{ print(String(e)); quit(1); }}"
+                proc = subprocess.run([str(jsc_path), "-e", code], capture_output=True, text=True)
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"JavaScriptCore syntax error in {p.relative_to(project_root)}: {proc.stdout.strip()} {proc.stderr.strip()}",
+                )
+            elif node_bin:
+                cmd = [node_bin, "--check"] if is_sw else [node_bin, "--input-type=module", "--check"]
+                proc = subprocess.run(cmd, input=src, capture_output=True, text=True)
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Node syntax error in {p.relative_to(project_root)}: {proc.stderr.strip()}",
+                )
 
 
 if __name__ == "__main__":

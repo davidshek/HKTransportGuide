@@ -57,15 +57,6 @@ function estimateSegmentedRideMin(stopsSegment, operator) {
 
 function getLastLegBoardStop() {
   const tr = state.transfer;
-  const segs = tr.candidates?.segments || [];
-  if (!segs.length) return null;
-  const lastSegIdx = segs.length - 1;
-  const chosen = segs[lastSegIdx]?.candidates?.[tr.selectedPairs[lastSegIdx] ?? 0];
-  return chosen?.board_stop || null;
-}
-
-function getLastLegBoardStop() {
-  const tr = state.transfer;
   const readyLegs = tr.legs.filter((l) => l.operator && l.route_key);
   if (readyLegs.length === 1) {
     const l0 = readyLegs[0];

@@ -175,9 +175,9 @@ def evaluate_transfer(
     bypass_cache: bool = False,
     ref_now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Evaluate real-time multi-leg transfer waiting times for 2 to N legs."""
-    if len(legs) < 2:
-        raise ValueError("At least 2 legs are required")
+    """Evaluate real-time single-leg or multi-leg transfer waiting times for 1 to N legs."""
+    if len(legs) < 1:
+        raise ValueError("At least 1 leg is required")
     if len(transfers) != len(legs) - 1:
         raise ValueError("transfers length must equal len(legs) - 1")
     if mode not in ("before_boarding", "on_board"):
@@ -259,15 +259,17 @@ def compute_cascading_journeys(
     leg0_options = parsed_by_leg[0][:3]
 
     journeys: List[Dict[str, Any]] = []
+    is_direct = len(legs) == 1
     for opt_idx, (dt0, eta0) in enumerate(leg0_options):
         ride0 = int(legs[0].get("ride_min") or 0)
+        has_leg0_alight = (not is_direct) or (bool(legs[0].get("alight_stop_id")) and ride0 > 0)
         if mode == "on_board":
             board_dt_0 = None
-            alight_dt_prev = dt0
+            alight_dt_prev: Optional[datetime] = dt0
             first_wait_min = max(0, int(round((dt0 - now).total_seconds() / 60.0)))
         else:
             board_dt_0 = dt0
-            alight_dt_prev = dt0 + timedelta(minutes=ride0)
+            alight_dt_prev = (dt0 + timedelta(minutes=ride0)) if has_leg0_alight else None
             first_wait_min = max(0, int(round((dt0 - now).total_seconds() / 60.0)))
 
         timeline_legs: List[Dict[str, Any]] = [
@@ -277,9 +279,13 @@ def compute_cascading_journeys(
                 "route_key": legs[0]["route_key"],
                 "board_eta_iso": board_dt_0.isoformat() if board_dt_0 else None,
                 "board_in_min": first_wait_min if mode == "before_boarding" else None,
-                "alight_eta_iso": alight_dt_prev.isoformat(),
-                "alight_in_min": max(0, int(round((alight_dt_prev - now).total_seconds() / 60.0))),
-                "ride_min": ride0 if mode == "before_boarding" else None,
+                "alight_eta_iso": alight_dt_prev.isoformat() if alight_dt_prev else None,
+                "alight_in_min": (
+                    max(0, int(round((alight_dt_prev - now).total_seconds() / 60.0)))
+                    if alight_dt_prev
+                    else None
+                ),
+                "ride_min": ride0 if (mode == "before_boarding" and has_leg0_alight) else None,
                 "platform": eta0.get("platform"),
                 "remark_tc": eta0.get("remark_tc", ""),
                 "remark_en": eta0.get("remark_en", ""),
@@ -498,14 +504,16 @@ def compute_cascading_journeys(
                 final_alight_iso = last_leg_info["alight_eta_iso"]
                 final_dt = datetime.fromisoformat(final_alight_iso)
                 ref_start = board_dt_0 if (mode == "before_boarding" and board_dt_0 is not None) else now
-                total_journey_min = max(1, int(round((final_dt - ref_start).total_seconds() / 60.0)))
+                diff_min = int(round((final_dt - ref_start).total_seconds() / 60.0))
+                total_journey_min = max(0, diff_min) if (is_direct and mode == "on_board") else max(1, diff_min)
 
         journeys.append(
             {
                 "option_index": opt_idx,
+                "is_direct": is_direct,
                 "all_connected": all_connected,
                 "has_estimated": has_estimated,
-                "total_transfer_wait_min": total_wait_min if all_connected else None,
+                "total_transfer_wait_min": None if is_direct else (total_wait_min if all_connected else None),
                 "final_alight_eta_iso": final_alight_iso,
                 "total_journey_min": total_journey_min,
                 "legs": timeline_legs,

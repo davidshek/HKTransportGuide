@@ -161,16 +161,25 @@ window.addEventListener("hktg:bookmarks-changed", () => {
 
 window.addEventListener("hktg:start-transfer", (e) => {
   const { operator, route_key, route, stops, board_stop_id } = e.detail;
-  state.transfer.legs[0] = {
-    operator,
-    route_key,
-    route,
-    stops: stops || [],
-    board_stop_id: board_stop_id || stops?.[0]?.stop_id || "",
-    ride_min: 10,
-  };
+  const list = stops || [];
+  const boardId = board_stop_id || list[0]?.stop_id || "";
+  const lastStop = list.length > 1 ? list[list.length - 1] : null;
+  const alightId = lastStop && lastStop.stop_id !== boardId ? lastStop.stop_id : "";
+  state.transfer.legs = [
+    {
+      operator,
+      route_key,
+      route,
+      stops: list,
+      board_stop_id: boardId,
+      alight_stop_id: alightId,
+      ride_min: 15,
+      _rideTouched: false,
+    },
+  ];
   state.transfer.candidates = null;
   state.transfer.evaluation = null;
+  state.transfer.setupCollapsed = false;
   persistTransferDraft();
   state.tab = "transfers";
   renderCurrentView(false);

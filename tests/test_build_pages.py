@@ -46,13 +46,17 @@ class TestBuildPages(unittest.TestCase):
             self.assertIn("./manifest.json", html)
 
             sw = (out_dir / "sw.js").read_text(encoding="utf-8")
-            self.assertIn("hktg-shell-v6", sw)
+            self.assertIn("hktg-shell-v7", sw)
             self.assertIn("./js/icons.js", sw)
             self.assertIn('url.pathname.includes("/static-data/")', sw)
             self.assertNotIn('fetch(event.request, { cache: "no-store" })', sw)
 
             se = (out_dir / "js" / "static_engine.js").read_text(encoding="utf-8")
             self.assertIn('cache: "no-store"', se)
+
+            css = (out_dir / "styles.css").read_text(encoding="utf-8")
+            self.assertIn("overflow-x: clip;", css)
+            self.assertIn("font-size: 16px;", css)
 
     def test_no_hardcoded_local_absolute_paths(self):
         project_root = Path(__file__).resolve().parent.parent

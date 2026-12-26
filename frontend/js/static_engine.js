@@ -1286,10 +1286,12 @@ export const staticApi = {
         .sort((a, b) => a.ms - b.ms)
     );
 
+    const isDirect = legs.length === 1;
     const journeys = parsedByLeg[0].slice(0, 3).map(({ ms: dt0, eta: eta0 }, optIdx) => {
       const ride0 = Number(legs[0].ride_min || 0);
+      const hasLeg0Alight = !isDirect || (Boolean(legs[0].alight_stop_id) && ride0 > 0);
       const board0Ms = mode === "on_board" ? null : dt0;
-      let prevAlightMs = mode === "on_board" ? dt0 : dt0 + ride0 * 60000;
+      let prevAlightMs = mode === "on_board" ? dt0 : hasLeg0Alight ? dt0 + ride0 * 60000 : null;
 
       const timelineLegs = [
         {
@@ -1298,12 +1300,13 @@ export const staticApi = {
           route_key: legs[0].route_key,
           board_eta_iso: board0Ms ? new Date(board0Ms).toISOString() : null,
           board_in_min: board0Ms ? Math.max(0, Math.round((board0Ms - nowMs) / 60000)) : null,
-          alight_eta_iso: new Date(prevAlightMs).toISOString(),
-          alight_in_min: Math.max(0, Math.round((prevAlightMs - nowMs) / 60000)),
-          ride_min: mode === "before_boarding" ? ride0 : null,
+          alight_eta_iso: prevAlightMs ? new Date(prevAlightMs).toISOString() : null,
+          alight_in_min: prevAlightMs ? Math.max(0, Math.round((prevAlightMs - nowMs) / 60000)) : null,
+          ride_min: mode === "before_boarding" && hasLeg0Alight ? ride0 : null,
           platform: eta0.platform || null,
           remark_tc: eta0.remark_tc || "",
           remark_en: eta0.remark_en || "",
+          estimated: false,
         },
       ];
 
@@ -1534,16 +1537,18 @@ export const staticApi = {
           const finalMs = Date.parse(finalAlightIso);
           const refStartMs = mode === "before_boarding" && board0Ms ? board0Ms : nowMs;
           if (!Number.isNaN(finalMs)) {
-            totalJourneyMin = Math.max(1, Math.round((finalMs - refStartMs) / 60000));
+            const diffMin = Math.round((finalMs - refStartMs) / 60000);
+            totalJourneyMin = isDirect && mode === "on_board" ? Math.max(0, diffMin) : Math.max(1, diffMin);
           }
         }
       }
 
       return {
         option_index: optIdx,
+        is_direct: isDirect,
         all_connected: allConnected,
         has_estimated: hasEstimated,
-        total_transfer_wait_min: allConnected ? totalWait : null,
+        total_transfer_wait_min: isDirect ? null : allConnected ? totalWait : null,
         final_alight_eta_iso: finalAlightIso,
         total_journey_min: totalJourneyMin,
         legs: timelineLegs,

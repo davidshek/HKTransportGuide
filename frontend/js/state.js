@@ -31,6 +31,30 @@ const defaultTheme =
   loadPref("theme", null) ||
   (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 
+const loadedTransferDraft = loadPref("transfer_draft", {
+  mode: "before_boarding",
+  legs: [
+    { operator: "", route_key: "", route: null, stops: [], board_stop_id: "", alight_stop_id: "", ride_min: 15 },
+  ],
+  candidates: null,
+  selectedPairs: {},
+  walkOverrides: {},
+  evaluation: null,
+  selectedOptionIdx: 0,
+  setupCollapsed: false,
+});
+
+// Clean up legacy 2-empty-leg drafts into a crisp 1-leg starting state
+if (
+  Array.isArray(loadedTransferDraft.legs) &&
+  loadedTransferDraft.legs.length > 1 &&
+  loadedTransferDraft.legs.every((l) => !l.operator || !l.route_key)
+) {
+  loadedTransferDraft.legs = [
+    { operator: "", route_key: "", route: null, stops: [], board_stop_id: "", alight_stop_id: "", ride_min: 15 },
+  ];
+}
+
 export const state = {
   tab: "nearby",
   lang: loadPref("lang", "tc"),
@@ -42,22 +66,12 @@ export const state = {
   nearbyData: null,
   bookmarkGroups: [],
   activeGroupId: null,
+  defaultBookmarkGroupId: loadPref("default_bm_group_id", null),
+  lastBookmarkGroupId: loadPref("last_bm_group_id", null),
   searchQuery: "",
   searchOperators: [],
   searchResults: null,
-  transfer: loadPref("transfer_draft", {
-    mode: "before_boarding",
-    legs: [
-      { operator: "", route_key: "", route: null, stops: [], board_stop_id: "", alight_stop_id: "", ride_min: 12 },
-      { operator: "", route_key: "", route: null, stops: [], board_stop_id: "", alight_stop_id: "", ride_min: 10 },
-    ],
-    candidates: null,
-    selectedPairs: {},
-    walkOverrides: {},
-    evaluation: null,
-    selectedOptionIdx: 0,
-    setupCollapsed: false,
-  }),
+  transfer: loadedTransferDraft,
   countdown: 60,
 };
 

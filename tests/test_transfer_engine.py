@@ -185,6 +185,41 @@ class TestTransferEngine(unittest.TestCase):
         self.assertIsNone(j0["final_alight_eta_iso"])
         self.assertIsNone(j0["total_journey_min"])
 
+    def test_single_leg_direct_before_boarding_and_on_board(self):
+        legs = [
+            {"operator": "KMB", "route_key": "98:O:1", "board_stop_id": "A", "alight_stop_id": "B", "ride_min": 17},
+        ]
+        # Before boarding: departs at +5m, +20m -> arrives at +22m, +37m, total journey = 17m
+        res = compute_cascading_journeys(
+            legs,
+            transfers=[],
+            leg_etas=[[eta_item("KMB", "98", "98:O:1", "A", 5), eta_item("KMB", "98", "98:O:1", "A", 20)]],
+            mode="before_boarding",
+            ref_now=REF_NOW,
+        )
+        self.assertEqual(len(res["journeys"]), 2)
+        j0 = res["journeys"][0]
+        self.assertTrue(j0["is_direct"])
+        self.assertEqual(j0["transfers"], [])
+        self.assertIsNone(j0["total_transfer_wait_min"])
+        self.assertEqual(j0["legs"][0]["board_eta_iso"], (REF_NOW + timedelta(minutes=5)).isoformat())
+        self.assertEqual(j0["final_alight_eta_iso"], (REF_NOW + timedelta(minutes=22)).isoformat())
+        self.assertEqual(j0["total_journey_min"], 17)
+
+        # On board: arrives at alighting stop in +6m
+        res_ob = compute_cascading_journeys(
+            legs,
+            transfers=[],
+            leg_etas=[[eta_item("KMB", "98", "98:O:1", "B", 6)]],
+            mode="on_board",
+            ref_now=REF_NOW,
+        )
+        j_ob = res_ob["journeys"][0]
+        self.assertTrue(j_ob["is_direct"])
+        self.assertIsNone(j_ob["legs"][0]["board_eta_iso"])
+        self.assertEqual(j_ob["final_alight_eta_iso"], (REF_NOW + timedelta(minutes=6)).isoformat())
+        self.assertEqual(j_ob["total_journey_min"], 6)
+
     def test_filters_departed_stale_etas_older_than_30s(self):
         legs = [
             {"operator": "KMB", "route_key": "98:O:1", "board_stop_id": "A", "alight_stop_id": "B", "ride_min": 17},

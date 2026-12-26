@@ -1015,6 +1015,160 @@ html, body {
   color: var(--text);
 }
 
+/* Compact High-Density Bookmarks Layout */
+.bm-toolbar-card {
+  padding: 9px 11px;
+  margin-bottom: 10px;
+}
+
+.bm-toolbar-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bm-toolbar-row .chip-row {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+  padding-bottom: 0;
+}
+
+.bm-manage-drawer {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.bm-list-card {
+  padding: 2px 12px;
+  margin-bottom: 12px;
+}
+
+.bm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 0;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+
+.bm-row:first-child {
+  border-top: none;
+}
+
+.bm-row-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+  cursor: pointer;
+}
+
+.bm-row-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.bm-row-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+}
+
+.bm-row-sub {
+  font-size: 11.5px;
+  color: var(--text-soft);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 1px;
+  line-height: 1.3;
+}
+
+.bm-badges-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.bm-badges-mini .route-badge {
+  min-width: 38px;
+  padding: 3px 6px;
+  font-size: 12.5px;
+}
+
+.bm-row-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+  gap: 2px;
+}
+
+.bm-eta-big {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.bm-eta-big.accent {
+  color: var(--accent);
+}
+
+.bm-eta-big.smooth {
+  color: var(--ok);
+}
+
+.bm-eta-big.tight {
+  color: var(--warn);
+}
+
+.bm-eta-big.bad {
+  color: var(--bad);
+  font-size: 12px;
+}
+
+.bm-eta-sub {
+  font-size: 10.5px;
+  color: var(--text-soft);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bm-reorder-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.bm-reorder-controls .btn-icon {
+  width: 30px;
+  height: 30px;
+  border-color: var(--border);
+  background: var(--bg);
+}
+
+.bm-reorder-controls .btn-icon:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
 /* Timetable Cards */
 .tt-card {
   border: 1px solid var(--border);

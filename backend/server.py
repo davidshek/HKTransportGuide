@@ -168,6 +168,14 @@ class HKTGRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, **summary, "groups": self.ctx.db.list_bookmark_groups()})
                 return
 
+            parts = [p for p in path.split("/") if p]
+            if len(parts) == 5 and parts[:3] == ["api", "bookmarks", "groups"] and parts[4] == "reorder":
+                gid = int(parts[3])
+                ids = body.get("bookmark_ids") or []
+                self.ctx.db.reorder_bookmarks(gid, [int(x) for x in ids])
+                self._send_json({"ok": True})
+                return
+
             self._send_error_json(404, f"Unknown endpoint: {path}")
         except ValueError as exc:
             self._send_error_json(400, str(exc))

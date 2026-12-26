@@ -42,18 +42,30 @@ function approxDistM(lat1, lng1, lat2, lng2) {
   return Math.hypot(dLat, dLng);
 }
 
-export async function refreshNearbyInPlace(container) {
+export async function refreshNearbyInPlace(container, { updateHeader = false } = {}) {
   if (!container.querySelector("#nearby-list")) {
     await renderNearby(container, { forceRefresh: true });
     return;
   }
   const loc = state.location;
+  if (updateHeader) {
+    const locName = pickLang(loc.name_tc, loc.name_en);
+    const tEl = container.querySelector("#nearby-loc-title");
+    const cEl = container.querySelector("#nearby-loc-coords");
+    if (tEl) tEl.innerHTML = `${icon("pin", 15)} <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(locName)}</span>`;
+    if (cEl) cEl.textContent = `${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}`;
+    container.querySelectorAll("[data-preset-idx]").forEach((btn) => {
+      const p = PRESET_LOCATIONS[Number(btn.dataset.presetIdx)];
+      const active = p && Math.abs(p.lat - loc.lat) < 0.001 && Math.abs(p.lng - loc.lng) < 0.001;
+      btn.classList.toggle("active", Boolean(active));
+    });
+  }
   try {
     const data = await api.nearby(loc.lat, loc.lng, state.radius, state.nearbyOperators, true);
     state.nearbyData = data;
     renderStopList(container, data.stops || []);
     if (state.showMap) {
-      await renderMiniMap(container, loc, data.stops || [], true);
+      await renderMiniMap(container, loc, data.stops || [], !updateHeader);
     }
   } catch {
     // Keep existing list on transient silent refresh failure

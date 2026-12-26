@@ -220,6 +220,46 @@ class TestTransferEngine(unittest.TestCase):
         self.assertEqual(j_ob["final_alight_eta_iso"], (REF_NOW + timedelta(minutes=6)).isoformat())
         self.assertEqual(j_ob["total_journey_min"], 6)
 
+    def test_on_board_filters_earlier_bus_ahead_using_remaining_ride_min(self):
+        # Simulates CTB 790: alighting stop has buses at +2m (earlier bus ahead!), +23m (user's bus), +45m
+        legs = [
+            {
+                "operator": "CTB",
+                "route_key": "790:I:1",
+                "board_stop_id": "",
+                "alight_stop_id": "002928",
+                "ride_min": 0,
+                "onboard_est_remaining_min": 22,
+            },
+        ]
+        leg_etas = [
+            [
+                eta_item("CTB", "790", "790:I:1", "002928", 2),
+                eta_item("CTB", "790", "790:I:1", "002928", 23),
+                eta_item("CTB", "790", "790:I:1", "002928", 45),
+            ]
+        ]
+        res = compute_cascading_journeys(legs, transfers=[], leg_etas=leg_etas, mode="on_board", ref_now=REF_NOW)
+        self.assertEqual(len(res["journeys"]), 2)
+        j0 = res["journeys"][0]
+        # +2m earlier bus ahead must be excluded -> matched to +23m live bus!
+        self.assertFalse(j0["has_estimated"])
+        self.assertEqual(j0["final_alight_eta_iso"], (REF_NOW + timedelta(minutes=23)).isoformat())
+        self.assertEqual(j0["total_journey_min"], 23)
+
+        # If all live buses at alighting stop are earlier than user's remaining ride -> fallback to estimated
+        res_est = compute_cascading_journeys(
+            legs,
+            transfers=[],
+            leg_etas=[[eta_item("CTB", "790", "790:I:1", "002928", 2), eta_item("CTB", "790", "790:I:1", "002928", 8)]],
+            mode="on_board",
+            ref_now=REF_NOW,
+        )
+        j_est = res_est["journeys"][0]
+        self.assertTrue(j_est["has_estimated"])
+        self.assertTrue(j_est["legs"][0]["estimated"])
+        self.assertEqual(j_est["final_alight_eta_iso"], (REF_NOW + timedelta(minutes=22)).isoformat())
+
     def test_filters_departed_stale_etas_older_than_30s(self):
         legs = [
             {"operator": "KMB", "route_key": "98:O:1", "board_stop_id": "A", "alight_stop_id": "B", "ride_min": 17},

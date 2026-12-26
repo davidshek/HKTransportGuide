@@ -98,6 +98,11 @@ const serverApi = {
     }),
   deleteBookmark: (id) =>
     req(`./api/bookmarks/${id}`, { method: "DELETE" }),
+  reorderBookmarks: (groupId, bookmarkIds) =>
+    req(`./api/bookmarks/groups/${groupId}/reorder`, {
+      method: "POST",
+      body: JSON.stringify({ bookmark_ids: bookmarkIds }),
+    }),
   exportBookmarks: () => req("./api/bookmarks/export"),
   importBookmarks: (data, replace = false) =>
     req("./api/bookmarks/import", { method: "POST", body: JSON.stringify({ data, replace }) }),

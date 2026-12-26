@@ -76,6 +76,17 @@ class TestDatabaseAndBookmarks(unittest.TestCase):
         self.assertEqual(len(weekend["bookmarks"]), 1)
         self.assertEqual(weekend["bookmarks"][0]["title"], "271 → 富亨 @ 旺角站")
 
+    def test_reorder_bookmarks_persists_sort_order(self):
+        groups = self.db.list_bookmark_groups()
+        gid = groups[0]["id"]
+        b1 = self.db.create_bookmark(gid, "stop_route", "First", {"operator": "KMB"})
+        b2 = self.db.create_bookmark(gid, "stop_route", "Second", {"operator": "CTB"})
+        b3 = self.db.create_bookmark(gid, "stop_route", "Third", {"operator": "MTR"})
+
+        self.db.reorder_bookmarks(gid, [b3["id"], b1["id"], b2["id"]])
+        updated = [g for g in self.db.list_bookmark_groups() if g["id"] == gid][0]["bookmarks"]
+        self.assertEqual([b["title"] for b in updated], ["Third", "First", "Second"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,8 +8,43 @@ import { renderSearch } from "./views/search.js";
 import { refreshTransfersInPlace, renderTransfers } from "./views/transfers.js";
 
 const AUTO_REFRESH_SEC = 60;
+const AUTO_GPS_RESUME_MS = 120000;
 let isRefreshing = false;
 let hiddenAt = null;
+let autoGpsInFlight = false;
+
+function tryAutoLocateNearby() {
+  if (autoGpsInFlight || !navigator.geolocation) return;
+  autoGpsInFlight = true;
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      autoGpsInFlight = false;
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      const prev = state.location || {};
+      const movedEnough =
+        prev.lat == null ||
+        prev.lng == null ||
+        Math.hypot((lat - prev.lat) * 111320, (lng - prev.lng) * 111320 * Math.cos((lat * Math.PI) / 180)) > 40 ||
+        prev.name_tc !== "目前位置 (GPS)";
+      state.location = {
+        name_tc: "目前位置 (GPS)",
+        name_en: "Current Location (GPS)",
+        lat,
+        lng,
+      };
+      savePref("location", state.location);
+      if (state.tab === "nearby" && movedEnough) {
+        refreshNearbyInPlace(mainEl, { updateHeader: true });
+      }
+    },
+    () => {
+      autoGpsInFlight = false;
+      // Silent fallback on denied permission or non-HTTPS LAN
+    },
+    { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 }
+  );
+}
 
 const mainEl = document.getElementById("app-main");
 const titleEl = document.getElementById("app-title");
@@ -240,6 +275,10 @@ document.addEventListener("visibilitychange", () => {
   }
   const awayMs = hiddenAt ? Date.now() - hiddenAt : 0;
   hiddenAt = null;
+  if (awayMs >= AUTO_GPS_RESUME_MS && state.tab === "nearby" && !isUserInteracting()) {
+    tryAutoLocateNearby();
+    return;
+  }
   if (awayMs >= 15000 && state.tab !== "search" && !isUserInteracting()) {
     refreshCurrentViewSilent();
   }
@@ -253,4 +292,6 @@ if ("serviceWorker" in navigator) {
 applyTheme();
 applyLangChrome();
 pollSyncStatus();
-renderCurrentView(false);
+renderCurrentView(false).then(() => {
+  tryAutoLocateNearby();
+});

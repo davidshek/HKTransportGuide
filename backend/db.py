@@ -777,6 +777,20 @@ class Database:
             finally:
                 conn.close()
 
+    def reorder_bookmarks(self, group_id: int, bookmark_ids: Sequence[int]) -> bool:
+        with self._write_lock:
+            conn = self.connect()
+            try:
+                for order_idx, bid in enumerate(bookmark_ids):
+                    conn.execute(
+                        "UPDATE bookmarks SET sort_order = ? WHERE id = ? AND group_id = ?",
+                        (order_idx, int(bid), int(group_id)),
+                    )
+                conn.commit()
+                return True
+            finally:
+                conn.close()
+
     def delete_bookmark(self, bookmark_id: int) -> bool:
         with self._write_lock:
             conn = self.connect()

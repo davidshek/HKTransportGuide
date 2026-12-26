@@ -55,6 +55,83 @@ function estimateSegmentedRideMin(stopsSegment, operator) {
   return Math.max(1, Math.round(Math.max(1, totalMin - dwell)));
 }
 
+function getLeg0AlightStop() {
+  const tr = state.transfer;
+  const readyLegs = tr.legs.filter((l) => l.operator && l.route_key);
+  const leg0 = readyLegs[0];
+  if (!leg0) return null;
+  const stops = leg0.stops || [];
+  if (readyLegs.length === 1) {
+    return stops.find((s) => s.stop_id === leg0.alight_stop_id) || stops[stops.length - 1] || null;
+  }
+  const seg0 = tr.candidates?.segments?.[0];
+  const chosen = seg0?.candidates?.[tr.selectedPairs[0] ?? 0];
+  if (chosen?.alight_stop) {
+    return stops.find((s) => s.stop_id === chosen.alight_stop.stop_id) || chosen.alight_stop;
+  }
+  return stops[stops.length - 1] || null;
+}
+
+function computeOnBoardRemainingMin() {
+  const tr = state.transfer;
+  if (tr.mode !== "on_board") return null;
+  const leg0 = tr.legs[0];
+  if (!leg0?.current_stop_id || !(leg0.stops || []).length) return null;
+  const alightStop = getLeg0AlightStop();
+  const curStop = leg0.stops.find((s) => s.stop_id === leg0.current_stop_id);
+  if (!curStop || !alightStop || curStop.seq >= alightStop.seq) return null;
+  const segStops = leg0.stops.filter((s) => s.seq >= curStop.seq && s.seq <= alightStop.seq);
+  return estimateSegmentedRideMin(segStops, leg0.operator);
+}
+
+function matchOnBoardStopByGps(container, { silent = false } = {}) {
+  const tr = state.transfer;
+  const leg0 = tr.legs[0];
+  if (!leg0 || !(leg0.stops || []).length) return;
+  if (!navigator.geolocation) {
+    if (!silent) showToast(t("gps_failed"));
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      const alightStop = getLeg0AlightStop();
+      const maxSeq = alightStop?.seq ?? Infinity;
+      let best = null;
+      let bestDist = Infinity;
+      for (const s of leg0.stops || []) {
+        if (s.seq >= maxSeq || s.lat == null || s.lng == null) continue;
+        const d = haversineM(lat, lng, s.lat, s.lng);
+        if (d < bestDist) {
+          bestDist = d;
+          best = s;
+        }
+      }
+      if (!best || bestDist > 1500) {
+        if (!silent) showToast(t("gps_no_nearby_stop"));
+        return;
+      }
+      leg0.current_stop_id = best.stop_id;
+      persistTransferDraft();
+      const rem = computeOnBoardRemainingMin();
+      if (!silent) {
+        showToast(t("gps_matched_hint", { stop: pickLang(best.name_tc, best.name_en), m: rem || 1 }));
+      }
+      const legsWrap = container.querySelector("#transfer-legs-wrap");
+      if (legsWrap) {
+        legsWrap.innerHTML = tr.legs.map((l, i) => renderLegBuilder(l, i, tr.legs.length)).join("");
+        bindTransferBuilder(container);
+      }
+      runEvaluation(container, false);
+    },
+    () => {
+      if (!silent) showToast(t("gps_failed"));
+    },
+    { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
+  );
+}
+
 function getLastLegBoardStop() {
   const tr = state.transfer;
   const readyLegs = tr.legs.filter((l) => l.operator && l.route_key);
@@ -348,9 +425,40 @@ function renderLegBuilder(leg, idx, totalLegs) {
   const color = leg.route?.extra?.color || null;
   const stops = leg.stops || [];
   const needOriginStop = idx === 0 && tr.mode === "before_boarding" && stops.length > 0;
+  const needOnBoardCurrentStop = idx === 0 && tr.mode === "on_board" && stops.length > 1;
   const isLastLeg = idx === totalLegs - 1;
   const isSingle = totalLegs === 1;
   const opFilter = leg._opFilter || "";
+
+  let onBoardCurrentHtml = "";
+  if (hasRoute && needOnBoardCurrentStop) {
+    const alightStop = getLeg0AlightStop();
+    const maxSeq = alightStop?.seq ?? stops[stops.length - 1].seq;
+    const eligibleCur = stops.filter((s) => s.seq < maxSeq);
+    if (eligibleCur.length) {
+      const remMin = computeOnBoardRemainingMin();
+      onBoardCurrentHtml = `
+        <div style="margin-bottom:8px">
+          <div class="row-between" style="margin-bottom:4px;gap:6px">
+            <label class="muted small">${esc(t("current_stop_label"))}</label>
+            <button type="button" class="btn btn-sm" id="btn-onboard-gps" style="min-height:26px;padding:3px 8px">${icon("gps", 13)} ${esc(t("gps_match_stop"))}</button>
+          </div>
+          <select class="select" data-current-stop="0">
+            <option value="">${esc(t("current_stop_none"))}</option>
+            ${eligibleCur
+              .map(
+                (s) =>
+                  `<option value="${esc(s.stop_id)}" ${s.stop_id === leg.current_stop_id ? "selected" : ""}>${s.seq}. ${esc(
+                    pickLang(s.name_tc, s.name_en)
+                  )}</option>`
+              )
+              .join("")}
+          </select>
+          ${remMin != null ? `<div class="muted small mono" style="margin-top:4px">${esc(t("onboard_matched_sub", { m: remMin }))}</div>` : ""}
+        </div>
+      `;
+    }
+  }
 
   let alightSelectHtml = "";
   if (hasRoute && isLastLeg && stops.length > 1) {
@@ -447,6 +555,7 @@ function renderLegBuilder(leg, idx, totalLegs) {
                 `
                 : ""
             }
+            ${onBoardCurrentHtml}
             ${alightSelectHtml}
           `
           : `
@@ -475,7 +584,30 @@ function bindTransferBuilder(container) {
       tr.mode = btn.dataset.mode;
       tr.evaluation = null;
       persistTransferDraft();
-      renderTransfers(container);
+      renderTransfers(container).then(() => {
+        if (tr.mode === "on_board" && tr.legs[0]?.stops?.length && !tr.legs[0].current_stop_id) {
+          matchOnBoardStopByGps(container, { silent: true });
+        }
+      });
+    };
+  });
+
+  const onBoardGpsBtn = container.querySelector("#btn-onboard-gps");
+  if (onBoardGpsBtn) {
+    onBoardGpsBtn.onclick = () => matchOnBoardStopByGps(container, { silent: false });
+  }
+
+  container.querySelectorAll("[data-current-stop]").forEach((sel) => {
+    sel.onchange = () => {
+      if (!tr.legs[0]) return;
+      tr.legs[0].current_stop_id = sel.value;
+      persistTransferDraft();
+      const legsWrap = container.querySelector("#transfer-legs-wrap");
+      if (legsWrap) {
+        legsWrap.innerHTML = tr.legs.map((l, i) => renderLegBuilder(l, i, tr.legs.length)).join("");
+        bindTransferBuilder(container);
+      }
+      runEvaluation(container, false);
     };
   });
 
@@ -1072,6 +1204,7 @@ function buildEvaluationPayload() {
           alight_stop_name_tc: as?.name_tc || "",
           alight_stop_name_en: as?.name_en || "",
           ride_min: as ? l.ride_min || 10 : 0,
+          onboard_est_remaining_min: tr.mode === "on_board" ? computeOnBoardRemainingMin() : null,
         },
       ],
       transfers: [],
@@ -1134,6 +1267,7 @@ function buildEvaluationPayload() {
       alight_stop_name_tc: alightStopNameTc,
       alight_stop_name_en: alightStopNameEn,
       ride_min: idx < segs.length ? l.ride_min || 10 : alightStopId ? l.ride_min || 10 : 0,
+      onboard_est_remaining_min: idx === 0 && tr.mode === "on_board" ? computeOnBoardRemainingMin() : null,
     };
   });
 
@@ -1228,11 +1362,12 @@ function renderEvaluationSection(container) {
 
     let clockRowHtml = `<div class="tl-clock-row"><span class="muted small">${esc(t("no_eta"))}</span></div>`;
     if (i === 0 && tr.mode === "on_board" && jl.alight_eta_iso) {
-      const inMinText = jl.alight_in_min <= 0 ? t("arriving") : `${jl.alight_in_min} ${t("min")}`;
+      const inMinText =
+        jl.alight_in_min <= 0 ? t("arriving") : `${jl.estimated ? t("approx_prefix") : ""}${jl.alight_in_min} ${t("min")}`;
       clockRowHtml = `
         <div class="tl-clock-row">
-          <span class="tl-clock-pill mono">${icon("clock", 12)} ${esc(t("alight_arr_clock"))} ${esc(formatClock(jl.alight_eta_iso))}</span>
-          <span class="small mono muted">(${esc(inMinText)})</span>
+          <span class="tl-clock-pill mono">${icon("clock", 12)} ${esc(t("alight_arr_clock"))} ${jl.estimated ? "~" : ""}${esc(formatClock(jl.alight_eta_iso))}</span>
+          <span class="small mono muted">(${esc(inMinText)})${jl.estimated ? ` · ${esc(t("status_estimated"))}` : ""}</span>
         </div>
       `;
     } else if (jl.board_eta_iso) {

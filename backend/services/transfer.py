@@ -257,10 +257,30 @@ def compute_cascading_journeys(
 
     parsed_by_leg = [_valid_times(etas) for etas in leg_etas]
     leg0_options = parsed_by_leg[0][:3]
+    leg0_estimated_flags = [False for _ in leg0_options]
+
+    if mode == "on_board":
+        est_rem_raw = legs[0].get("onboard_est_remaining_min")
+        est_rem = int(est_rem_raw) if est_rem_raw is not None and int(est_rem_raw) > 0 else None
+        if est_rem is not None:
+            min_plausible = max(2.0, est_rem * 0.55) if est_rem >= 5 else 0.0
+            filtered = [
+                (dt, e)
+                for dt, e in parsed_by_leg[0]
+                if (dt - now).total_seconds() / 60.0 >= min_plausible
+            ]
+            if filtered:
+                leg0_options = filtered[:3]
+                leg0_estimated_flags = [False for _ in leg0_options]
+            else:
+                est_dt = now + timedelta(minutes=est_rem)
+                leg0_options = [(est_dt, {"platform": None, "remark_tc": "", "remark_en": ""})]
+                leg0_estimated_flags = [True]
 
     journeys: List[Dict[str, Any]] = []
     is_direct = len(legs) == 1
     for opt_idx, (dt0, eta0) in enumerate(leg0_options):
+        leg0_is_est = leg0_estimated_flags[opt_idx]
         ride0 = int(legs[0].get("ride_min") or 0)
         has_leg0_alight = (not is_direct) or (bool(legs[0].get("alight_stop_id")) and ride0 > 0)
         if mode == "on_board":
@@ -289,14 +309,14 @@ def compute_cascading_journeys(
                 "platform": eta0.get("platform"),
                 "remark_tc": eta0.get("remark_tc", ""),
                 "remark_en": eta0.get("remark_en", ""),
-                "estimated": False,
+                "estimated": leg0_is_est,
             }
         ]
 
         transfer_results: List[Dict[str, Any]] = []
         total_wait_min = 0
         all_connected = True
-        has_estimated = False
+        has_estimated = leg0_is_est
 
         for k in range(1, len(legs)):
             walk_min = max(0, int(transfers[k - 1].get("walk_min") or 0))

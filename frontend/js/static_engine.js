@@ -1287,7 +1287,27 @@ export const staticApi = {
     );
 
     const isDirect = legs.length === 1;
-    const journeys = parsedByLeg[0].slice(0, 3).map(({ ms: dt0, eta: eta0 }, optIdx) => {
+    let leg0Options = parsedByLeg[0].slice(0, 3).map((x) => ({ ...x, estimated: false }));
+    if (mode === "on_board") {
+      const estRem = Number(legs[0]?.onboard_est_remaining_min || 0);
+      if (estRem > 0) {
+        const minPlausible = estRem >= 5 ? Math.max(2, estRem * 0.55) : 0;
+        const filtered = parsedByLeg[0].filter((x) => (x.ms - nowMs) / 60000 >= minPlausible);
+        if (filtered.length) {
+          leg0Options = filtered.slice(0, 3).map((x) => ({ ...x, estimated: false }));
+        } else {
+          leg0Options = [
+            {
+              ms: nowMs + estRem * 60000,
+              eta: { platform: null, remark_tc: "", remark_en: "" },
+              estimated: true,
+            },
+          ];
+        }
+      }
+    }
+
+    const journeys = leg0Options.map(({ ms: dt0, eta: eta0, estimated: leg0IsEst }, optIdx) => {
       const ride0 = Number(legs[0].ride_min || 0);
       const hasLeg0Alight = !isDirect || (Boolean(legs[0].alight_stop_id) && ride0 > 0);
       const board0Ms = mode === "on_board" ? null : dt0;
@@ -1306,14 +1326,14 @@ export const staticApi = {
           platform: eta0.platform || null,
           remark_tc: eta0.remark_tc || "",
           remark_en: eta0.remark_en || "",
-          estimated: false,
+          estimated: leg0IsEst,
         },
       ];
 
       const transferResults = [];
       let totalWait = 0;
       let allConnected = true;
-      let hasEstimated = false;
+      let hasEstimated = leg0IsEst;
 
       for (let k = 1; k < legs.length; k++) {
         const walkMin = Math.max(0, Number(transfers[k - 1]?.walk_min || 0));
@@ -1618,6 +1638,29 @@ export const staticApi = {
     for (const g of store.groups) {
       g.bookmarks = (g.bookmarks || []).filter((b) => b.id !== id);
     }
+    saveBmStore(store);
+    return { ok: true };
+  },
+
+  async reorderBookmarks(groupId, bookmarkIds) {
+    const store = loadBmStore();
+    const g = store.groups.find((x) => x.id === groupId);
+    if (!g) throw new Error("Group not found");
+    const byId = new Map((g.bookmarks || []).map((b) => [b.id, b]));
+    const reordered = [];
+    for (const rawId of bookmarkIds || []) {
+      const bm = byId.get(Number(rawId));
+      if (bm) {
+        bm.sort_order = reordered.length;
+        reordered.push(bm);
+        byId.delete(bm.id);
+      }
+    }
+    for (const rest of byId.values()) {
+      rest.sort_order = reordered.length;
+      reordered.push(rest);
+    }
+    g.bookmarks = reordered;
     saveBmStore(store);
     return { ok: true };
   },

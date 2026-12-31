@@ -500,8 +500,7 @@ async function fetchStopEtas(op, stopId, bypassCache = false) {
 
   let out = [];
   try {
-    const isKmbJoint = op === "KMB" && stops.some((s) => findJointPartner("KMB", res.route_key, s.stop_id));
-    if (op === "KMB" && !isKmbJoint) {
+    if (op === "KMB") {
       const res = await fetchJson(`https://data.etabus.gov.hk/v1/transport/kmb/stop-eta/${encodeURIComponent(stopId)}`);
       out = (res.data || [])
         .map((it) => {
@@ -622,9 +621,17 @@ async function fetchStopEtas(op, stopId, bypassCache = false) {
   return out;
 }
 
-async function fetchRouteStopEtas(op, routeKey, stopId, bypassCache = false, ignoreDirFilter = false, includeJoint = true) {
+async function fetchRouteStopEtas(
+  op,
+  routeKey,
+  stopId,
+  bypassCache = false,
+  ignoreDirFilter = false,
+  includeJoint = true,
+  expectedSeq = null
+) {
   await ensureCatalog();
-  const key = `rs:${op}:${routeKey}:${stopId}:${ignoreDirFilter ? "all" : "dir"}:${includeJoint ? "j" : "s"}`;
+  const key = `rs:${op}:${routeKey}:${stopId}:${ignoreDirFilter ? "all" : "dir"}:${includeJoint ? "j" : "s"}:${expectedSeq ?? "any"}`;
   const cached = etaCache.get(key);
   if (!bypassCache && cached && Date.now() - cached.ts <= ETA_CACHE_TTL_MS) {
     return cached.data;
@@ -637,14 +644,19 @@ async function fetchRouteStopEtas(op, routeKey, stopId, bypassCache = false, ign
     : null;
   let out = [];
   try {
-    const isKmbJoint = op === "KMB" && stops.some((s) => findJointPartner("KMB", res.route_key, s.stop_id));
-    if (op === "KMB" && !isKmbJoint) {
+    if (op === "KMB") {
       const [rc, dir, st] = route ? [route.route_code, route.direction, route.service_type] : routeKey.split(":");
       const res = await fetchJson(
         `https://data.etabus.gov.hk/v1/transport/kmb/eta/${encodeURIComponent(stopId)}/${encodeURIComponent(rc)}/${encodeURIComponent(st || "1")}`
       );
-      out = (res.data || [])
-        .filter((it) => !dir || String(it.dir || "").toUpperCase() === dir.toUpperCase())
+      let rows = (res.data || []).filter((it) => !dir || String(it.dir || "").toUpperCase() === dir.toUpperCase());
+      if (expectedSeq != null) {
+        const distinctSeqs = new Set(rows.map((it) => Number(it.seq || 0)).filter((n) => n > 0));
+        if (distinctSeqs.size > 1 && distinctSeqs.has(Number(expectedSeq))) {
+          rows = rows.filter((it) => Number(it.seq || 0) === Number(expectedSeq));
+        }
+      }
+      out = rows
         .map((it) => {
           const { eta_iso, eta_min, expired } = parseIsoEta(it.eta);
           if (expired) return null;
@@ -1454,8 +1466,18 @@ export const staticApi = {
     const [legEtas] = await Promise.all([
       Promise.all(
         legs.map((leg, idx) => {
-          const qStop = idx === 0 && mode === "on_board" ? leg.alight_stop_id : leg.board_stop_id;
-          return fetchRouteStopEtas(String(leg.operator).toUpperCase(), String(leg.route_key), String(qStop), refresh).catch(() => []);
+          const isOnBoardFirst = idx === 0 && mode === "on_board";
+          const qStop = isOnBoardFirst ? leg.alight_stop_id : leg.board_stop_id;
+          const qSeq = isOnBoardFirst ? leg.alight_stop_seq ?? null : leg.board_stop_seq ?? null;
+          return fetchRouteStopEtas(
+            String(leg.operator).toUpperCase(),
+            String(leg.route_key),
+            String(qStop),
+            refresh,
+            false,
+            true,
+            qSeq
+          ).catch(() => []);
         })
       ),
       loadTimetablesLazy(),

@@ -264,9 +264,10 @@ class EtaService:
         stop_id: str,
         bypass_cache: bool = False,
         include_joint: bool = True,
+        expected_seq: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         op = operator.upper()
-        cache_key = f"rs:{op}:{route_key}:{stop_id}:{'j' if include_joint else 's'}"
+        cache_key = f"rs:{op}:{route_key}:{stop_id}:{'j' if include_joint else 's'}:{expected_seq if expected_seq is not None else 'any'}"
         if not bypass_cache:
             cached = self._get_cached(cache_key)
             if cached is not None:
@@ -282,7 +283,7 @@ class EtaService:
                     rc = route["route_code"] if route else parts[0]
                     direction = route["direction"] if route else (parts[1] if len(parts) > 1 else "O")
                     st = route["service_type"] if route else (parts[2] if len(parts) > 2 else "1")
-                    return kmb.get_route_stop_etas(stop_id, rc, direction, st)
+                    return kmb.get_route_stop_etas(stop_id, rc, direction, st, expected_seq=expected_seq)
                 if op == "CTB":
                     parts = route_key.split(":")
                     rc = route["route_code"] if route else parts[0]

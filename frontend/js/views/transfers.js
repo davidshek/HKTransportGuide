@@ -58,6 +58,12 @@ function estimateSegmentedRideMin(stopsSegment, operator) {
   return Math.max(1, Math.round(Math.max(1, totalMin - dwell)));
 }
 
+function findAlightStopObj(stops, alightStopId, minSeq = 0) {
+  if (!stops?.length || !alightStopId) return null;
+  // Prefer a match strictly after minSeq (critical for circular routes where seq=1 & seq=last share the same stop_id)
+  return stops.find((s) => s.stop_id === alightStopId && s.seq > minSeq) || stops.find((s) => s.stop_id === alightStopId) || null;
+}
+
 function getLeg0AlightStop() {
   const tr = state.transfer;
   const readyLegs = tr.legs.filter((l) => l.operator && l.route_key);
@@ -65,12 +71,14 @@ function getLeg0AlightStop() {
   if (!leg0) return null;
   const stops = leg0.stops || [];
   if (readyLegs.length === 1) {
-    return stops.find((s) => s.stop_id === leg0.alight_stop_id) || stops[stops.length - 1] || null;
+    const bObj = stops.find((s) => s.stop_id === leg0.board_stop_id) || stops[0];
+    const minSeq = tr.mode === "on_board" ? 0 : bObj?.seq ?? 0;
+    return findAlightStopObj(stops, leg0.alight_stop_id, minSeq) || stops[stops.length - 1] || null;
   }
   const seg0 = tr.candidates?.segments?.[0];
   const chosen = seg0?.candidates?.[tr.selectedPairs[0] ?? 0];
   if (chosen?.alight_stop) {
-    return stops.find((s) => s.stop_id === chosen.alight_stop.stop_id) || chosen.alight_stop;
+    return stops.find((s) => s.stop_id === chosen.alight_stop.stop_id && s.seq === chosen.alight_stop.seq) || chosen.alight_stop;
   }
   return stops[stops.length - 1] || null;
 }
@@ -177,11 +185,12 @@ function applyRideTimeForFinalLeg() {
     return;
   }
 
-  const alightObj = stops.find((s) => s.stop_id === lastLeg.alight_stop_id);
+  const minSeq = isSingle && tr.mode === "on_board" ? 0 : boardObj?.seq ?? 0;
+  const alightObj = findAlightStopObj(stops, lastLeg.alight_stop_id, minSeq);
   const invalidOrder = !alightObj || (!(isSingle && tr.mode === "on_board") && boardObj?.seq != null && alightObj.seq <= boardObj.seq);
   if (invalidOrder) {
     if (isSingle) {
-      const fallback = stops.find((s) => s.seq > (boardObj?.seq ?? 0)) || stops[stops.length - 1];
+      const fallback = stops[stops.length - 1];
       lastLeg.alight_stop_id = fallback ? fallback.stop_id : "";
     } else {
       lastLeg.alight_stop_id = "";
@@ -191,7 +200,7 @@ function applyRideTimeForFinalLeg() {
     }
   }
 
-  const finalAlight = stops.find((s) => s.stop_id === lastLeg.alight_stop_id);
+  const finalAlight = findAlightStopObj(stops, lastLeg.alight_stop_id, minSeq);
   if (!finalAlight) {
     lastLeg.ride_min = 0;
     lastLeg._rideFromMemory = false;
@@ -546,7 +555,7 @@ function renderLegBuilder(leg, idx, totalLegs) {
                 ? `
                 <label class="muted small" style="display:block;margin-bottom:4px">${esc(t("select_board_stop"))}</label>
                 <select class="select" data-board-stop="${idx}">
-                  ${stops
+                  ${(stops.length > 1 ? stops.slice(0, -1) : stops)
                     .map(
                       (s) =>
                         `<option value="${esc(s.stop_id)}" ${s.stop_id === leg.board_stop_id ? "selected" : ""}>${s.seq}. ${esc(
@@ -1209,8 +1218,10 @@ function buildEvaluationPayload() {
   if (readyLegs.length === 1) {
     const l = readyLegs[0];
     const stops = l.stops || [];
-    const bs = stops.find((s) => s.stop_id === l.board_stop_id) || stops[0];
-    const as = stops.find((s) => s.stop_id === l.alight_stop_id) || stops[stops.length - 1];
+    const boardPool = stops.length > 1 ? stops.slice(0, -1) : stops;
+    const bs = boardPool.find((s) => s.stop_id === l.board_stop_id) || boardPool[0];
+    const minSeq = tr.mode === "on_board" ? 0 : bs?.seq ?? 0;
+    const as = findAlightStopObj(stops, l.alight_stop_id, minSeq) || stops[stops.length - 1];
     if (tr.mode === "before_boarding" && !bs) return null;
     if (tr.mode === "on_board" && !as) return null;
     return {
@@ -1223,9 +1234,11 @@ function buildEvaluationPayload() {
           dest_en: l.route?.dest_en || "",
           color: l.route?.extra?.color || null,
           board_stop_id: bs?.stop_id || "",
+          board_stop_seq: bs?.seq ?? null,
           board_stop_name_tc: bs?.name_tc || "",
           board_stop_name_en: bs?.name_en || "",
           alight_stop_id: as?.stop_id || "",
+          alight_stop_seq: as?.seq ?? null,
           alight_stop_name_tc: as?.name_tc || "",
           alight_stop_name_en: as?.name_en || "",
           ride_min: as ? l.ride_min || 10 : 0,
@@ -1242,16 +1255,20 @@ function buildEvaluationPayload() {
 
   const legsPayload = readyLegs.map((l, idx) => {
     let boardStopId = l.board_stop_id;
+    let boardStopSeq = null;
     let alightStopId = "";
+    let alightStopSeq = null;
     let boardStopNameTc = "";
     let boardStopNameEn = "";
     let alightStopNameTc = "";
     let alightStopNameEn = "";
 
     if (idx === 0) {
-      const bs = (l.stops || []).find((s) => s.stop_id === boardStopId) || l.stops?.[0];
+      const pool = (l.stops || []).length > 1 ? l.stops.slice(0, -1) : l.stops || [];
+      const bs = pool.find((s) => s.stop_id === boardStopId) || pool[0];
       if (bs) {
         boardStopId = bs.stop_id;
+        boardStopSeq = bs.seq ?? null;
         boardStopNameTc = bs.name_tc;
         boardStopNameEn = bs.name_en;
       }
@@ -1259,6 +1276,7 @@ function buildEvaluationPayload() {
       const prevSeg = segs[idx - 1];
       const chosen = prevSeg.candidates[tr.selectedPairs[idx - 1] ?? 0];
       boardStopId = chosen.board_stop.stop_id;
+      boardStopSeq = chosen.board_stop.seq ?? null;
       boardStopNameTc = chosen.board_stop.name_tc;
       boardStopNameEn = chosen.board_stop.name_en;
     }
@@ -1267,12 +1285,14 @@ function buildEvaluationPayload() {
       const nextSeg = segs[idx];
       const chosen = nextSeg.candidates[tr.selectedPairs[idx] ?? 0];
       alightStopId = chosen.alight_stop.stop_id;
+      alightStopSeq = chosen.alight_stop.seq ?? null;
       alightStopNameTc = chosen.alight_stop.name_tc;
       alightStopNameEn = chosen.alight_stop.name_en;
     } else if (l.alight_stop_id) {
-      const fs = (l.stops || []).find((s) => s.stop_id === l.alight_stop_id);
+      const fs = findAlightStopObj(l.stops || [], l.alight_stop_id, boardStopSeq ?? 0);
       if (fs) {
         alightStopId = fs.stop_id;
+        alightStopSeq = fs.seq ?? null;
         alightStopNameTc = fs.name_tc;
         alightStopNameEn = fs.name_en;
       }
@@ -1286,9 +1306,11 @@ function buildEvaluationPayload() {
       dest_en: l.route?.dest_en || "",
       color: l.route?.extra?.color || null,
       board_stop_id: boardStopId,
+      board_stop_seq: boardStopSeq,
       board_stop_name_tc: boardStopNameTc,
       board_stop_name_en: boardStopNameEn,
       alight_stop_id: alightStopId,
+      alight_stop_seq: alightStopSeq,
       alight_stop_name_tc: alightStopNameTc,
       alight_stop_name_en: alightStopNameEn,
       ride_min: idx < segs.length ? l.ride_min || 10 : alightStopId ? l.ride_min || 10 : 0,

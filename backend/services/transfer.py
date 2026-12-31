@@ -201,8 +201,21 @@ def evaluate_transfer(
         for idx, leg in enumerate(legs):
             op = str(leg["operator"]).upper()
             rk = str(leg["route_key"])
-            query_stop = str(leg["alight_stop_id"]) if (idx == 0 and mode == "on_board") else str(leg["board_stop_id"])
-            futs[pool.submit(eta_service.get_route_stop_etas, op, rk, query_stop, bypass_cache)] = idx
+            is_onboard_first = idx == 0 and mode == "on_board"
+            query_stop = str(leg["alight_stop_id"]) if is_onboard_first else str(leg["board_stop_id"])
+            raw_seq = leg.get("alight_stop_seq") if is_onboard_first else leg.get("board_stop_seq")
+            query_seq = int(raw_seq) if raw_seq is not None else None
+            futs[
+                pool.submit(
+                    eta_service.get_route_stop_etas,
+                    op,
+                    rk,
+                    query_stop,
+                    bypass_cache,
+                    True,
+                    query_seq,
+                )
+            ] = idx
 
         for fut in as_completed(futs):
             idx = futs[fut]

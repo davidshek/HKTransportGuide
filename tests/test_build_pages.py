@@ -49,7 +49,7 @@ class TestBuildPages(unittest.TestCase):
             self.assertIn("./manifest.json", html)
 
             sw = (out_dir / "sw.js").read_text(encoding="utf-8")
-            self.assertIn("hktg-shell-v10", sw)
+            self.assertIn("hktg-shell-v11", sw)
             self.assertIn("./js/icons.js", sw)
             self.assertIn('url.pathname.includes("/static-data/")', sw)
             self.assertNotIn('fetch(event.request, { cache: "no-store" })', sw)
@@ -104,6 +104,106 @@ class TestBuildPages(unittest.TestCase):
                     0,
                     f"Node syntax error in {p.relative_to(project_root)}: {proc.stderr.strip()}",
                 )
+
+    def test_static_engine_runtime_kmb_and_joint_merge(self):
+        """Execute static_engine.js in a real JS runtime (Apple jsc or Node) to catch runtime ReferenceErrors."""
+        project_root = Path(__file__).resolve().parent.parent
+        engine_url = (project_root / "frontend" / "js" / "static_engine.js").as_uri()
+        jsc_path = Path("/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc")
+        node_bin = shutil.which("node")
+        if not jsc_path.exists() and not node_bin:
+            self.skipTest("Neither jsc nor node available")
+
+        harness = f"""
+const now = Date.now();
+const isoPlus = (m) => new Date(now + m * 60000).toISOString();
+const mockManifest = {{
+  generated_at: "2026-12-31T00:00:00Z",
+  operators: {{
+    KMB: {{ file: "kmb.json", stops_count: 3, routes_count: 2 }},
+    CTB: {{ file: "ctb.json", stops_count: 2, routes_count: 1 }},
+    MTR: {{ file: "", stops_count: 0, routes_count: 0 }},
+    GMB: {{ file: "", stops_count: 0, routes_count: 0 }},
+    LRT: {{ file: "", stops_count: 0, routes_count: 0 }},
+    MTR_BUS: {{ file: "", stops_count: 0, routes_count: 0 }},
+  }},
+  timetables: {{ file: "" }},
+}};
+const mockKmb = {{
+  stops: {{
+    S_TKO: ["將軍澳工業邨", "TKO IE", 22.2831, 114.2703],
+    S_KT: ["觀塘游泳池", "KT Pool", 22.3106, 114.2294],
+    S_CEN: ["中環", "Central", 22.2877, 114.1516],
+  }},
+  routes: [
+    ["98:O:1", "98", "O", "1", "將軍澳工業邨", "TKO IE", "牛頭角站(循環線)", "NTK", {{}}, ["S_TKO", "S_KT", "S_TKO"]],
+    ["619:O:1", "619", "O", "1", "順利", "Shun Lee", "中環", "Central", {{}}, ["S_KT", "S_CEN"]],
+  ],
+}};
+const mockCtb = {{
+  stops: {{
+    C_KT: ["觀塘游泳池", "KT Pool", 22.3107, 114.2295],
+    C_CEN: ["中環", "Central", 22.2878, 114.1517],
+  }},
+  routes: [
+    ["619:I:1", "619", "I", "1", "順利", "Shun Lee", "中環", "Central", {{}}, ["C_KT", "C_CEN"]],
+  ],
+}};
+globalThis.localStorage = {{ getItem: () => null, setItem: () => {{}} }};
+globalThis.fetch = async (url) => {{
+  const u = String(url);
+  let body = {{ data: [] }};
+  if (u.includes("manifest.json")) body = mockManifest;
+  else if (u.includes("kmb.json")) body = mockKmb;
+  else if (u.includes("ctb.json")) body = mockCtb;
+  else if (u.includes("/kmb/stop-eta/S_TKO")) {{
+    body = {{ data: [{{ route: "98", dir: "O", service_type: 1, seq: 1, eta_seq: 1, eta: isoPlus(12), dest_tc: "牛頭角站(循環線)", dest_en: "NTK" }}] }};
+  }} else if (u.includes("/kmb/eta/S_TKO/98/1")) {{
+    body = {{ data: [
+      {{ route: "98", dir: "O", service_type: 1, seq: 1, eta_seq: 1, eta: isoPlus(15), dest_tc: "牛頭角站(循環線)", dest_en: "NTK" }},
+      {{ route: "98", dir: "O", service_type: 1, seq: 23, eta_seq: 4, eta: isoPlus(3), dest_tc: "牛頭角站(循環線)", dest_en: "NTK" }},
+    ] }};
+  }} else if (u.includes("/kmb/eta/S_KT/619/1")) {{
+    body = {{ data: [{{ route: "619", dir: "O", service_type: 1, seq: 1, eta_seq: 1, eta: isoPlus(45), dest_tc: "中環", dest_en: "Central" }}] }};
+  }} else if (u.includes("/citybus/eta/CTB/C_KT/619")) {{
+    body = {{ data: [{{ route: "619", dir: "I", eta_seq: 1, eta: isoPlus(8), dest_tc: "中環", dest_en: "Central" }}] }};
+  }}
+  return {{ ok: true, status: 200, json: async () => body }};
+}};
+(async () => {{
+  const mod = await import({json.dumps(engine_url)});
+  const {{ staticApi }} = mod;
+  const nb = await staticApi.nearby(22.2831, 114.2703, 500, ["KMB"], true);
+  if (!nb.stops.length || !nb.stops[0].routes[0].etas.length) throw new Error("KMB nearby returned empty ETAs");
+  const ev98 = await staticApi.transferEvaluate(
+    [{{ operator: "KMB", route_key: "98:O:1", board_stop_id: "S_TKO", board_stop_seq: 1, alight_stop_id: "S_TKO", alight_stop_seq: 23, ride_min: 30 }}],
+    [],
+    "before_boarding",
+    true
+  );
+  if (!ev98.journeys.length || ev98.journeys[0].legs[0].board_in_min < 10) {{
+    throw new Error("KMB 98 circular seq=1 filter failed: " + JSON.stringify(ev98.journeys));
+  }}
+  const b619 = await staticApi.batchEta([{{ operator: "KMB", route_key: "619:O:1", stop_id: "S_KT" }}], true);
+  const etas619 = b619.results[0].etas;
+  if (etas619.length < 2 || etas619[0].eta_operator !== "CTB" || etas619[1].eta_operator !== "KMB") {{
+    throw new Error("Joint 619 KMB+CTB merge failed: " + JSON.stringify(etas619));
+  }}
+  if (typeof print === "function") print("STATIC_ENGINE_RUNTIME_OK");
+  else console.log("STATIC_ENGINE_RUNTIME_OK");
+}})().catch((err) => {{
+  if (typeof print === "function") print("RUNTIME_FAIL: " + err + "\\n" + (err && err.stack || ""));
+  else console.error("RUNTIME_FAIL:", err);
+  if (typeof quit === "function") quit(1);
+  else process.exit(1);
+}});
+"""
+        if jsc_path.exists():
+            proc = subprocess.run([str(jsc_path), "-e", harness], capture_output=True, text=True)
+        else:
+            proc = subprocess.run([node_bin, "--input-type=module", "-e", harness], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"static_engine runtime test failed:\n{proc.stdout}\n{proc.stderr}")
+        self.assertIn("STATIC_ENGINE_RUNTIME_OK", proc.stdout)
 
 
 if __name__ == "__main__":

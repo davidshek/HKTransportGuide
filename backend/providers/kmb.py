@@ -98,13 +98,23 @@ def parse_eta_payload(
     stop_id: str,
     direction_filter: Optional[str] = None,
     ref_now: Optional[datetime] = None,
+    expected_seq: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     now = ref_now or now_hk()
-    out: List[Dict[str, Any]] = []
+    filtered_items = []
     for it in items or []:
         direction = str(it.get("dir", "")).upper()
         if direction_filter and direction != direction_filter.upper():
             continue
+        filtered_items.append(it)
+    if expected_seq is not None:
+        distinct_seqs = {int(it.get("seq") or 0) for it in filtered_items if int(it.get("seq") or 0) > 0}
+        if len(distinct_seqs) > 1 and int(expected_seq) in distinct_seqs:
+            filtered_items = [it for it in filtered_items if int(it.get("seq") or 0) == int(expected_seq)]
+
+    out: List[Dict[str, Any]] = []
+    for it in filtered_items:
+        direction = str(it.get("dir", "")).upper()
         route = str(it.get("route", "")).strip()
         st = str(it.get("service_type", "1")).strip()
         rk = make_route_key(route, direction, st)
@@ -154,9 +164,15 @@ def get_route_stop_etas(
     route_code: str,
     direction: str,
     service_type: str = "1",
+    expected_seq: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     res = get_json(f"{BASE}/eta/{stop_id}/{route_code}/{service_type}", timeout=12.0, retries=1)
-    return parse_eta_payload(res.get("data", []), stop_id=stop_id, direction_filter=direction)
+    return parse_eta_payload(
+        res.get("data", []),
+        stop_id=stop_id,
+        direction_filter=direction,
+        expected_seq=expected_seq,
+    )
 
 
 def get_route_all_etas(

@@ -40,6 +40,128 @@ const catalog = {
 };
 
 const etaCache = new Map();
+const jointPartnerCache = new Map();
+
+function destTokensOverlap(aTc, bTc) {
+  const clean = (s) => String(s || "").replace(/[()（）\s]/g, "");
+  const a = clean(aTc);
+  const b = clean(bTc);
+  if (!a || !b) return false;
+  if (a.includes(b) || b.includes(a)) return true;
+  const setA = new Set();
+  for (let i = 0; i < a.length - 1; i++) setA.add(a.slice(i, i + 2));
+  for (let i = 0; i < b.length - 1; i++) {
+    if (setA.has(b.slice(i, i + 2))) return true;
+  }
+  return false;
+}
+
+function findJointPartner(op, routeKey, stopId) {
+  if (op !== "KMB" && op !== "CTB") return null;
+  const jkey = `${op}:${routeKey}:${stopId}`;
+  if (jointPartnerCache.has(jkey)) return jointPartnerCache.get(jkey);
+
+  const partnerOp = op === "KMB" ? "CTB" : "KMB";
+  const route = catalog.routesByOp[op]?.get(routeKey);
+  const stop = catalog.stopsByOp[op]?.get(stopId);
+  if (!route || !stop || stop.lat == null || stop.lng == null) {
+    jointPartnerCache.set(jkey, null);
+    return null;
+  }
+
+  const rcUpper = String(route.route_code || "").toUpperCase();
+  const partnerRoutes = [];
+  for (const r of catalog.routesByOp[partnerOp]?.values() || []) {
+    if (String(r.route_code || "").toUpperCase() === rcUpper) partnerRoutes.push(r);
+  }
+  if (!partnerRoutes.length) {
+    jointPartnerCache.set(jkey, null);
+    return null;
+  }
+
+  const ownSids = catalog.routeStopsByOp[op]?.get(routeKey) || [];
+  const ownStops = ownSids
+    .map((id) => catalog.stopsByOp[op]?.get(id))
+    .filter((s) => s && s.lat != null && s.lng != null);
+  const ownOrig = ownStops[0] || null;
+  const ownTerm = ownStops[ownStops.length - 1] || null;
+
+  let best = null;
+  for (const pr of partnerRoutes) {
+    const pSids = catalog.routeStopsByOp[partnerOp]?.get(pr.route_key) || [];
+    const pStops = pSids
+      .map((id) => catalog.stopsByOp[partnerOp]?.get(id))
+      .filter((s) => s && s.lat != null && s.lng != null);
+    if (!pStops.length) continue;
+
+    let nearest = null;
+    let nearestD = Infinity;
+    for (const ps of pStops) {
+      if (Math.abs(ps.lat - stop.lat) > 0.003 || Math.abs(ps.lng - stop.lng) > 0.003) continue;
+      const d = haversineM(stop.lat, stop.lng, ps.lat, ps.lng);
+      if (d < nearestD) {
+        nearestD = d;
+        nearest = ps;
+      }
+    }
+    if (!nearest || nearestD > 180) continue;
+
+    let dirOk = false;
+    const pTerm = pStops[pStops.length - 1];
+    if (ownTerm && ownOrig && pTerm) {
+      const dTerm = haversineM(pTerm.lat, pTerm.lng, ownTerm.lat, ownTerm.lng);
+      const dOrig = haversineM(pTerm.lat, pTerm.lng, ownOrig.lat, ownOrig.lng);
+      if (dTerm <= 1200 && dTerm < dOrig) dirOk = true;
+    }
+    if (!dirOk && destTokensOverlap(route.dest_tc, pr.dest_tc)) dirOk = true;
+    if (!dirOk) continue;
+
+    if (!best || nearestD < best.dist) {
+      best = { dist: nearestD, operator: partnerOp, route_key: pr.route_key, stop_id: nearest.stop_id };
+    }
+  }
+
+  jointPartnerCache.set(jkey, best);
+  return best;
+}
+
+function mergeJointEtas(primaryOp, primaryRk, primaryDir, primaryStopId, primaryEtas, partnerOp, partnerEtas) {
+  const merged = [];
+  for (const e of primaryEtas || []) {
+    merged.push({ ...e, eta_operator: e.eta_operator || primaryOp, joint_operated: true });
+  }
+  for (const e of partnerEtas || []) {
+    if (e.eta_min == null && !e.eta_iso) continue;
+    merged.push({
+      ...e,
+      operator: primaryOp,
+      route_key: primaryRk,
+      direction: primaryDir,
+      stop_id: primaryStopId,
+      eta_operator: partnerOp,
+      joint_operated: true,
+    });
+  }
+  sortEtas(merged);
+  const deduped = [];
+  for (const e of merged) {
+    const t1 = e.eta_iso ? Date.parse(e.eta_iso) : NaN;
+    let dup = false;
+    if (!Number.isNaN(t1)) {
+      for (const prev of deduped) {
+        if (prev.eta_operator === e.eta_operator && prev.eta_iso) {
+          const t0 = Date.parse(prev.eta_iso);
+          if (!Number.isNaN(t0) && Math.abs(t1 - t0) <= 30000) {
+            dup = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!dup) deduped.push(e);
+  }
+  return deduped;
+}
 
 // ---------- Geo helpers ----------
 function haversineM(lat1, lng1, lat2, lng2) {
@@ -348,10 +470,17 @@ function parseLrtMin(en, ch) {
 
 function sortEtas(list) {
   return list.sort((a, b) => {
+    const ta = a.eta_iso ? Date.parse(a.eta_iso) : NaN;
+    const tb = b.eta_iso ? Date.parse(b.eta_iso) : NaN;
     const an = a.eta_min === null || a.eta_min === undefined;
     const bn = b.eta_min === null || b.eta_min === undefined;
-    if (an !== bn) return an ? 1 : -1;
-    if (!an && a.eta_min !== b.eta_min) return a.eta_min - b.eta_min;
+    if (Number.isNaN(ta) && Number.isNaN(tb)) {
+      if (an !== bn) return an ? 1 : -1;
+      if (!an && a.eta_min !== b.eta_min) return a.eta_min - b.eta_min;
+      return (a.seq || 99) - (b.seq || 99);
+    }
+    if (Number.isNaN(ta) !== Number.isNaN(tb)) return Number.isNaN(ta) ? 1 : -1;
+    if (ta !== tb) return ta - tb;
     return (a.seq || 99) - (b.seq || 99);
   });
 }
@@ -371,7 +500,8 @@ async function fetchStopEtas(op, stopId, bypassCache = false) {
 
   let out = [];
   try {
-    if (op === "KMB") {
+    const isKmbJoint = op === "KMB" && stops.some((s) => findJointPartner("KMB", res.route_key, s.stop_id));
+    if (op === "KMB" && !isKmbJoint) {
       const res = await fetchJson(`https://data.etabus.gov.hk/v1/transport/kmb/stop-eta/${encodeURIComponent(stopId)}`);
       out = (res.data || [])
         .map((it) => {
@@ -454,23 +584,61 @@ async function fetchStopEtas(op, stopId, bypassCache = false) {
     out = [];
   }
 
+  // Auto-merge partner KMB<->CTB ETAs for joint-operated routes serving this stop
+  if (op === "KMB" || op === "CTB") {
+    const staticRoutes = catalog.stopRoutesByOp[op]?.get(stopId) || [];
+    const jointTargets = [];
+    const seenRk = new Set();
+    for (const sr of staticRoutes) {
+      if (seenRk.has(sr.route_key)) continue;
+      seenRk.add(sr.route_key);
+      const partner = findJointPartner(op, sr.route_key, stopId);
+      if (partner) jointTargets.push({ sr, partner });
+    }
+    if (jointTargets.length) {
+      const jointRkSet = new Set(jointTargets.map((x) => x.sr.route_key));
+      const byRk = new Map();
+      const others = [];
+      for (const e of out) {
+        if (jointRkSet.has(e.route_key)) {
+          if (!byRk.has(e.route_key)) byRk.set(e.route_key, []);
+          byRk.get(e.route_key).push(e);
+        } else {
+          others.push(e);
+        }
+      }
+      const mergedChunks = await Promise.all(
+        jointTargets.map(async ({ sr, partner }) => {
+          const pEtas = await fetchRouteStopEtas(partner.operator, partner.route_key, partner.stop_id, bypassCache, false, false).catch(() => []);
+          return mergeJointEtas(op, sr.route_key, sr.direction, stopId, byRk.get(sr.route_key) || [], partner.operator, pEtas);
+        })
+      );
+      out = [...others, ...mergedChunks.flat()];
+    }
+  }
+
   sortEtas(out);
   etaCache.set(key, { ts: Date.now(), data: out });
   return out;
 }
 
-async function fetchRouteStopEtas(op, routeKey, stopId, bypassCache = false, ignoreDirFilter = false) {
+async function fetchRouteStopEtas(op, routeKey, stopId, bypassCache = false, ignoreDirFilter = false, includeJoint = true) {
   await ensureCatalog();
-  const key = `rs:${op}:${routeKey}:${stopId}:${ignoreDirFilter ? "all" : "dir"}`;
+  const key = `rs:${op}:${routeKey}:${stopId}:${ignoreDirFilter ? "all" : "dir"}:${includeJoint ? "j" : "s"}`;
   const cached = etaCache.get(key);
   if (!bypassCache && cached && Date.now() - cached.ts <= ETA_CACHE_TTL_MS) {
     return cached.data;
   }
 
   const route = catalog.routesByOp[op]?.get(routeKey);
+  const partner = includeJoint && !ignoreDirFilter && (op === "KMB" || op === "CTB") ? findJointPartner(op, routeKey, stopId) : null;
+  const partnerPromise = partner
+    ? fetchRouteStopEtas(partner.operator, partner.route_key, partner.stop_id, bypassCache, false, false).catch(() => [])
+    : null;
   let out = [];
   try {
-    if (op === "KMB") {
+    const isKmbJoint = op === "KMB" && stops.some((s) => findJointPartner("KMB", res.route_key, s.stop_id));
+    if (op === "KMB" && !isKmbJoint) {
       const [rc, dir, st] = route ? [route.route_code, route.direction, route.service_type] : routeKey.split(":");
       const res = await fetchJson(
         `https://data.etabus.gov.hk/v1/transport/kmb/eta/${encodeURIComponent(stopId)}/${encodeURIComponent(rc)}/${encodeURIComponent(st || "1")}`
@@ -580,7 +748,13 @@ async function fetchRouteStopEtas(op, routeKey, stopId, bypassCache = false, ign
     out = [];
   }
 
-  sortEtas(out);
+  if (partner && partnerPromise) {
+    const partnerEtas = await partnerPromise;
+    const primaryDir = route?.direction || routeKey.split(":")[1] || "O";
+    out = mergeJointEtas(op, routeKey, primaryDir, stopId, out, partner.operator, partnerEtas);
+  } else {
+    sortEtas(out);
+  }
   etaCache.set(key, { ts: Date.now(), data: out });
   return out;
 }
@@ -1037,14 +1211,18 @@ export const staticApi = {
             dest_tc: e.dest_tc || sr?.dest_tc || "",
             dest_en: e.dest_en || sr?.dest_en || "",
             color: e.color || sr?.extra?.color || null,
+            joint_operated: Boolean(e.joint_operated),
             etas: [],
           });
         }
         const grp = groups.get(gkey);
+        if (e.joint_operated) grp.joint_operated = true;
         if (grp.etas.length < 3) {
           grp.etas.push({
             eta_min: e.eta_min,
             eta_iso: e.eta_iso,
+            eta_operator: e.eta_operator || s.operator,
+            joint_operated: Boolean(e.joint_operated),
             platform: e.platform,
             train_length: e.train_length,
             remark_tc: e.remark_tc || "",
@@ -1148,7 +1326,8 @@ export const staticApi = {
     const byStop = {};
     if (!route) return { operator: op, route_key: routeKey, by_stop: byStop };
 
-    if (op === "KMB") {
+    const isKmbJoint = op === "KMB" && stops.some((s) => findJointPartner("KMB", res.route_key, s.stop_id));
+    if (op === "KMB" && !isKmbJoint) {
       try {
         const data = await fetchJson(
           `https://data.etabus.gov.hk/v1/transport/kmb/route-eta/${encodeURIComponent(route.route_code)}/${encodeURIComponent(route.service_type || "1")}`
@@ -1202,6 +1381,12 @@ export const staticApi = {
       stop: catalog.stopsByOp[op]?.get(stopId) || null,
       etas: await fetchStopEtas(op, stopId, refresh),
     };
+  },
+
+  async stopInfo(operator, stopId) {
+    await ensureCatalog();
+    const op = String(operator).toUpperCase();
+    return { stop: catalog.stopsByOp[op]?.get(String(stopId)) || null };
   },
 
   async batchEta(items, refresh = false) {
@@ -1326,6 +1511,8 @@ export const staticApi = {
           platform: eta0.platform || null,
           remark_tc: eta0.remark_tc || "",
           remark_en: eta0.remark_en || "",
+          eta_operator: eta0.eta_operator || legs[0].operator,
+          joint_operated: Boolean(eta0.joint_operated),
           estimated: leg0IsEst,
         },
       ];
@@ -1368,6 +1555,8 @@ export const staticApi = {
             backup_eta_iso: backupIso,
             missed_by_min: missedBy,
             status,
+            caught_operator: caught.eta.eta_operator || legs[k].operator,
+            joint_operated: Boolean(caught.eta.joint_operated),
             estimated: false,
             estimate_source: null,
             headway_min: null,
@@ -1391,6 +1580,8 @@ export const staticApi = {
             platform: caught.eta.platform || null,
             remark_tc: caught.eta.remark_tc || "",
             remark_en: caught.eta.remark_en || "",
+            eta_operator: caught.eta.eta_operator || legs[k].operator,
+            joint_operated: Boolean(caught.eta.joint_operated),
             estimated: false,
           });
           prevAlightMs = alightNextMs || caught.ms;

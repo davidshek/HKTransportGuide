@@ -3,11 +3,14 @@ import { opLabel, pickLang, t } from "../i18n.js";
 import { icon } from "../icons.js";
 import { persistTransferDraft, state } from "../state.js";
 import {
+  bindStopLinks,
   esc,
   formatClock,
   openBookmarkPicker,
+  openStopMapModal,
   renderOpBadge,
   renderRouteBadge,
+  renderStopLink,
   showToast,
 } from "../ui.js";
 
@@ -1071,7 +1074,10 @@ function renderCandidatesSection(container) {
                         ${esc(t("walk_dist"))} ${c.walk_distance_m}m (~${c.estimated_walk_min}${esc(t("min_short"))})
                       </div>
                     </div>
-                    <span style="color:${ci === selIdx ? "var(--accent)" : "var(--border-strong)"}">${ci === selIdx ? icon("check", 16) : ""}</span>
+                    <div class="row" style="gap:4px;flex-shrink:0">
+                      <button type="button" class="btn-icon" data-cand-map="${segIdx}|${ci}" title="${esc(t("stop_map_title"))}">${icon("pin", 14)}</button>
+                      <span style="color:${ci === selIdx ? "var(--accent)" : "var(--border-strong)"}">${ci === selIdx ? icon("check", 16) : ""}</span>
+                    </div>
                   </div>
                 `;
               })
@@ -1106,6 +1112,25 @@ function renderCandidatesSection(container) {
       `;
     })
     .join("");
+
+  wrap.querySelectorAll("[data-cand-map]").forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const [sIdxStr, cIdxStr] = btn.dataset.candMap.split("|");
+      const seg = tr.candidates?.segments?.[Number(sIdxStr)];
+      const cand = seg?.candidates?.[Number(cIdxStr)];
+      if (!cand) return;
+      const st = cand.alight_stop;
+      openStopMapModal({
+        operator: tr.legs[Number(sIdxStr)]?.operator || "",
+        stop_id: st.stop_id,
+        name_tc: st.name_tc,
+        name_en: st.name_en,
+        lat: st.lat,
+        lng: st.lng,
+      });
+    };
+  });
 
   wrap.querySelectorAll("[data-cand]").forEach((el) => {
     el.onclick = () => {
@@ -1376,6 +1401,7 @@ function renderEvaluationSection(container) {
           ? t("arriving")
           : `${jl.estimated ? t("approx_prefix") : ""}${jl.board_in_min} ${t("min")}`;
       const extraMeta = [
+        jl.joint_operated && jl.eta_operator ? `${t("joint_badge")} · ${opLabel(jl.eta_operator)}` : "",
         jl.platform ? `${t("platform")} ${jl.platform}` : "",
         jl.estimated ? t("status_estimated") : "",
       ]
@@ -1389,12 +1415,17 @@ function renderEvaluationSection(container) {
       `;
     }
 
+    const boardStopLink = renderStopLink(lp.operator, lp.board_stop_id, lp.board_stop_name_tc, lp.board_stop_name_en);
+    const alightStopLink = alightName
+      ? renderStopLink(lp.operator, lp.alight_stop_id, lp.alight_stop_name_tc, lp.alight_stop_name_en)
+      : "";
+
     const isFinalLeg = i === j.legs.length - 1;
     const finalDestRowHtml =
       isFinalLeg && alightName && jl.alight_eta_iso
         ? `<div class="tl-dest-row mono">
              ${icon("flag", 13)}
-             <span>${esc(t("arrive_dest_full"))}：${esc(alightName)}</span>
+             <span>${esc(t("arrive_dest_full"))}：${alightStopLink}</span>
              <span style="color:var(--accent)">${jl.estimated ? "~" : ""}${esc(formatClock(jl.alight_eta_iso))}</span>
            </div>`
         : "";
@@ -1403,19 +1434,22 @@ function renderEvaluationSection(container) {
       <div class="tl-item">
         <span class="tl-dot" style="background:${lp.color || "var(--accent)"}"></span>
         <div class="row mb-8" style="margin-bottom:4px;align-items:flex-start">
-          ${renderOpBadge(lp.operator)}
+          ${renderOpBadge(jl.joint_operated && jl.eta_operator ? jl.eta_operator : lp.operator)}
           ${renderRouteBadge(lp.operator, lp.route_code, lp.color)}
           <div style="min-width:0;flex:1">
-            <div class="fw-700">${esc(t("to_dest"))} ${esc(dest)}</div>
+            <div class="row" style="gap:5px">
+              <span class="fw-700">${esc(t("to_dest"))} ${esc(dest)}</span>
+              ${jl.joint_operated ? `<span class="joint-badge">${esc(t("joint_badge"))}</span>` : ""}
+            </div>
             ${clockRowHtml}
           </div>
         </div>
         ${
           i === 0 && tr.mode === "on_board"
-            ? `<div class="muted small">落車站：${esc(alightName)}</div>`
-            : `<div class="muted small">上車站：${esc(boardName)}${
+            ? `<div class="muted small">落車站：${alightStopLink || esc(alightName)}</div>`
+            : `<div class="muted small">上車站：${boardStopLink || esc(boardName)}${
                 alightName
-                  ? ` → 落車站：${esc(alightName)} · ${esc(t("est_ride"))} ${lp.ride_min}${esc(t("min_short"))}（${esc(t("arrive_short"))} ${esc(formatClock(jl.alight_eta_iso))}）`
+                  ? ` → 落車站：${alightStopLink} · ${esc(t("est_ride"))} ${lp.ride_min}${esc(t("min_short"))}（${esc(t("arrive_short"))} ${esc(formatClock(jl.alight_eta_iso))}）`
                   : ""
               }</div>`
         }
@@ -1438,8 +1472,9 @@ function renderEvaluationSection(container) {
         dist: segTr.walk_distance_m ?? "-",
         clock: formatClock(segTr.ready_iso),
       });
+      const caughtOpTag = segTr.joint_operated && segTr.caught_operator ? ` (${opLabel(segTr.caught_operator)})` : "";
       const caughtText = segTr.caught_eta_iso
-        ? ` → ${segTr.estimated ? t("est_bus_short") : t("caught_bus_short")} ${formatClock(segTr.caught_eta_iso)}`
+        ? ` → ${segTr.estimated ? t("est_bus_short") : t("caught_bus_short")} ${formatClock(segTr.caught_eta_iso)}${caughtOpTag}`
         : "";
       const backupText =
         segTr.backup_wait_min !== null && segTr.backup_wait_min !== undefined
@@ -1553,6 +1588,8 @@ function renderEvaluationSection(container) {
       <div class="timeline">${timelineHtml}</div>
     </div>
   `;
+
+  bindStopLinks(resWrap);
 
   resWrap.querySelectorAll("[data-opt-idx]").forEach((btn) => {
     btn.onclick = () => {

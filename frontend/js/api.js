@@ -72,6 +72,8 @@ const serverApi = {
     req(`./api/routes/${encodeURIComponent(operator)}/${encodeURIComponent(routeKey)}/etas?refresh=${refresh ? "1" : "0"}`),
   stopEta: (operator, stopId, refresh = false) =>
     req(`./api/eta/stop/${encodeURIComponent(operator)}/${encodeURIComponent(stopId)}?refresh=${refresh ? "1" : "0"}`),
+  stopInfo: (operator, stopId) =>
+    req(`./api/stops/${encodeURIComponent(operator)}/${encodeURIComponent(stopId)}`),
   batchEta: (items, refresh = false) =>
     req("./api/eta/batch", { method: "POST", body: JSON.stringify({ items, refresh }) }),
   transferCandidates: (legs, maxWalkM = 350) =>

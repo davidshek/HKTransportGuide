@@ -374,6 +374,17 @@ class HKTGRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"operator": op, "route_key": res["route_key"], "by_stop": by_stop})
                 return
 
+            # /api/stops/<operator>/<stop_id>
+            if len(parts) == 4 and parts[:2] == ["api", "stops"]:
+                op = parts[2].upper()
+                sid = parts[3]
+                stop = self.ctx.db.get_stop(op, sid)
+                if not stop:
+                    self._send_error_json(404, "Stop not found")
+                    return
+                self._send_json({"stop": stop})
+                return
+
             # /api/eta/stop/<operator>/<stop_id>
             if len(parts) == 5 and parts[:3] == ["api", "eta", "stop"]:
                 op = parts[3].upper()

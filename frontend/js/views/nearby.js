@@ -3,38 +3,22 @@ import { opLabel, pickLang, t } from "../i18n.js";
 import { icon } from "../icons.js";
 import { PRESET_LOCATIONS, savePref, state } from "../state.js";
 import {
+  bindStopLinks,
+  ensureLeaflet,
   esc,
   formatEtaPrimary,
   openBookmarkPicker,
   openRouteDetailModal,
   renderOpBadge,
   renderRouteBadge,
+  renderStopLink,
   routeColor,
   showToast,
 } from "../ui.js";
 
 const ALL_OPS = ["KMB", "CTB", "MTR", "GMB", "LRT", "MTR_BUS"];
-let leafletPromise = null;
 let mapInstance = null;
 let mapLayerGroup = null;
-
-function ensureLeaflet() {
-  if (window.L) return Promise.resolve(window.L);
-  if (leafletPromise) return leafletPromise;
-  leafletPromise = new Promise((resolve, reject) => {
-    const css = document.createElement("link");
-    css.rel = "stylesheet";
-    css.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
-    document.head.appendChild(css);
-
-    const script = document.createElement("script");
-    script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
-    script.onload = () => resolve(window.L);
-    script.onerror = reject;
-    document.head.appendChild(script);
-  });
-  return leafletPromise;
-}
 
 function approxDistM(lat1, lng1, lat2, lng2) {
   const dLat = (lat2 - lat1) * 111320;
@@ -304,9 +288,14 @@ function renderStopList(container, stops) {
           const first = r.etas?.[0] || null;
           const rest = (r.etas || []).slice(1, 3);
           const subHtml = rest
-            .map((e) => `<span class="eta-sub-pill">${e.eta_min === null ? "-" : e.eta_min <= 0 ? t("arriving") : `${e.eta_min}${t("min_short")}`}</span>`)
+            .map((e) => {
+              const mStr = e.eta_min === null ? "-" : e.eta_min <= 0 ? t("arriving") : `${e.eta_min}${t("min_short")}`;
+              const jOp = e.joint_operated && e.eta_operator ? ` ${opLabel(e.eta_operator)}` : "";
+              return `<span class="eta-sub-pill">${esc(mStr)}${esc(jOp)}</span>`;
+            })
             .join("");
           const extraBits = [];
+          if (r.joint_operated && first?.eta_operator) extraBits.push(`${t("joint_badge")} · ${opLabel(first.eta_operator)}`);
           if (first?.platform) extraBits.push(`${t("platform")} ${first.platform}`);
           if (first?.train_length) extraBits.push(`${first.train_length}${t("cars")}`);
           const rmk = pickLang(first?.remark_tc, first?.remark_en);
@@ -317,7 +306,10 @@ function renderStopList(container, stops) {
               <div class="eta-route-info" data-open-route="${esc(r.operator)}|${esc(r.route_key)}|${esc(s.stop_id)}">
                 ${renderRouteBadge(r.operator, r.route_code, r.color)}
                 <div class="eta-dest">
-                  <div class="eta-dest-main">${esc(t("to_dest"))} ${esc(dest)}</div>
+                  <div class="row" style="gap:5px">
+                    <span class="eta-dest-main">${esc(t("to_dest"))} ${esc(dest)}</span>
+                    ${r.joint_operated ? `<span class="joint-badge">${esc(t("joint_badge"))}</span>` : ""}
+                  </div>
                   <div class="eta-dest-sub">${esc(extraBits.join(" · "))}</div>
                 </div>
               </div>
@@ -353,7 +345,7 @@ function renderStopList(container, stops) {
             <div style="min-width:0">
               <div class="row">
                 ${renderOpBadge(s.operator)}
-                <span class="fw-700" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(stopName)}</span>
+                <span class="fw-700" style="min-width:0;overflow:hidden;text-overflow:ellipsis">${renderStopLink(s.operator, s.stop_id, s.name_tc, s.name_en, s.lat, s.lng)}</span>
               </div>
               <div class="muted mono" style="margin-top:3px">
                 ${s.distance_m}m · ${esc(t("walk_approx"))} ${s.walk_min} ${esc(t("min"))}
@@ -365,6 +357,8 @@ function renderStopList(container, stops) {
       `;
     })
     .join("");
+
+  bindStopLinks(list);
 
   list.querySelectorAll("[data-open-route]").forEach((el) => {
     el.onclick = () => {

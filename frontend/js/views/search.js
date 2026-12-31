@@ -5,6 +5,7 @@ import { savePref, state } from "../state.js";
 import {
   esc,
   openRouteDetailModal,
+  openStopMapModal,
   renderOpBadge,
   renderRouteBadge,
   showToast,
@@ -132,12 +133,12 @@ async function runSearch(container) {
           <div class="section-title">${esc(t("stops_heading"))} (${stops.length})</div>
           ${stops
             .map(
-              (s) => `
+              (s, si) => `
               <div class="eta-row">
-                <div class="eta-route-info">
+                <div class="eta-route-info" data-open-sstop="${si}">
                   ${renderOpBadge(s.operator)}
                   <div class="eta-dest">
-                    <div class="eta-dest-main">${esc(pickLang(s.name_tc, s.name_en))}</div>
+                    <div class="eta-dest-main"><span class="stop-link">${icon("pin", 11)}<span>${esc(pickLang(s.name_tc, s.name_en))}</span></span></div>
                     <div class="eta-dest-sub">${esc(pickLang(s.name_en, s.name_tc))}</div>
                   </div>
                 </div>
@@ -162,6 +163,13 @@ async function runSearch(container) {
       el.onclick = () => {
         const [op, rk] = el.dataset.openSroute.split("|");
         openRouteDetailModal(op, rk);
+      };
+    });
+
+    wrap.querySelectorAll("[data-open-sstop]").forEach((el) => {
+      el.onclick = () => {
+        const s = stops[Number(el.dataset.openSstop)];
+        if (s) openStopMapModal(s);
       };
     });
 

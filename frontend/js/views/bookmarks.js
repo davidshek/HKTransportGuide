@@ -1,5 +1,5 @@
 import { api } from "../api.js";
-import { pickLang, t } from "../i18n.js";
+import { opLabel, pickLang, t } from "../i18n.js";
 import { icon } from "../icons.js";
 import { savePref, state } from "../state.js";
 import {
@@ -386,8 +386,12 @@ function paintBookmarkRows(container, group, etaByKey, transferEvalMap) {
         const rest = etas.slice(1, 3);
         const dest = pickLang(p.dest_tc, p.dest_en);
         const sname = pickLang(p.stop_name_tc, p.stop_name_en);
+        const isJoint = Boolean(first?.joint_operated);
         const subTimes = rest
-          .map((e) => (e.eta_min === null ? "-" : e.eta_min <= 0 ? t("arriving") : `${e.eta_min}${t("min_short")}`))
+          .map((e) => {
+            const mStr = e.eta_min === null ? "-" : e.eta_min <= 0 ? t("arriving") : `${e.eta_min}${t("min_short")}`;
+            return e.joint_operated && e.eta_operator ? `${mStr} ${opLabel(e.eta_operator)}` : mStr;
+          })
           .join(" · ");
 
         return `
@@ -395,8 +399,8 @@ function paintBookmarkRows(container, group, etaByKey, transferEvalMap) {
             <div class="bm-row-main" data-open-bm-route="${esc(p.operator)}|${esc(p.route_key)}|${esc(p.stop_id)}">
               <div class="bm-badges-mini">${renderRouteBadge(p.operator, p.route_code, p.color)}</div>
               <div class="bm-row-text">
-                <div class="bm-row-title">${esc(t("to_dest"))} ${esc(dest)}</div>
-                <div class="bm-row-sub">${esc(sname)}</div>
+                <div class="bm-row-title">${esc(t("to_dest"))} ${esc(dest)}${isJoint ? ` · ${esc(t("joint_badge"))}` : ""}</div>
+                <div class="bm-row-sub">${esc(sname)}${isJoint && first?.eta_operator ? ` · ${esc(opLabel(first.eta_operator))}` : ""}</div>
               </div>
             </div>
             ${

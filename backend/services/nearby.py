@@ -86,13 +86,18 @@ def _group_etas_by_route(
                 "dest_tc": e["dest_tc"] or (sr["dest_tc"] if sr else ""),
                 "dest_en": e["dest_en"] or (sr["dest_en"] if sr else ""),
                 "color": e.get("color") or (sr["extra"].get("color") if sr else None),
+                "joint_operated": bool(e.get("joint_operated")),
                 "etas": [],
             }
+        if e.get("joint_operated"):
+            groups[gkey]["joint_operated"] = True
         if len(groups[gkey]["etas"]) < 3:
             groups[gkey]["etas"].append(
                 {
                     "eta_min": e["eta_min"],
                     "eta_iso": e["eta_iso"],
+                    "eta_operator": e.get("eta_operator") or operator,
+                    "joint_operated": bool(e.get("joint_operated")),
                     "platform": e.get("platform"),
                     "train_length": e.get("train_length"),
                     "remark_tc": e.get("remark_tc", ""),

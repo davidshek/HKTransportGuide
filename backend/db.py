@@ -424,6 +424,17 @@ class Database:
         finally:
             conn.close()
 
+    def get_routes_by_code(self, operator: str, route_code: str) -> List[Dict[str, Any]]:
+        conn = self.connect()
+        try:
+            rows = conn.execute(
+                "SELECT * FROM routes WHERE operator = ? AND UPPER(route_code) = UPPER(?)",
+                (operator, route_code),
+            ).fetchall()
+            return [self._row_to_route(r) for r in rows]
+        finally:
+            conn.close()
+
     def get_route_stops(self, operator: str, route_key: str) -> List[Dict[str, Any]]:
         conn = self.connect()
         try:

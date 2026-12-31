@@ -310,6 +310,52 @@ class TestTransferEngine(unittest.TestCase):
         self.assertLess(t_express, 20)
         self.assertGreater(t_urban, 40)
 
+    def test_joint_kmb_ctb_route_merges_only_matching_direction_and_proximity(self):
+        from unittest.mock import patch
+        from backend.services.eta_service import EtaService
+
+        # Seed true joint cross-harbour route 619 (KMB O <-> CTB I) + opposite CTB O + unrelated same-number route 1
+        self.db.upsert_stops(
+            [
+                ("KMB", "K_KT", "觀塘游泳池", "Kwun Tong Swimming Pool", 22.3106, 114.2294, "{}"),
+                ("KMB", "K_CEN", "中環(港澳碼頭)", "Central (Macau Ferry)", 22.2877, 114.1516, "{}"),
+                ("CTB", "C_KT", "觀塘游泳池, 鯉魚門道", "Kwun Tong Swimming Pool", 22.3107, 114.2295, "{}"),
+                ("CTB", "C_CEN", "中環(港澳碼頭)", "Central (Macau Ferry)", 22.2878, 114.1518, "{}"),
+                ("CTB", "C_SL", "順利", "Shun Lee", 22.3324, 114.2266, "{}"),
+                ("KMB", "K_TST", "尖沙咀碼頭", "Star Ferry", 22.2939, 114.1691, "{}"),
+                ("CTB", "C_HV", "跑馬地(上)", "Happy Valley", 22.2690, 114.1840, "{}"),
+            ]
+        )
+        self.db.upsert_routes(
+            [
+                ("KMB", "619:O:1", "619", "O", "1", "順利", "Shun Lee", "中環(港澳碼頭)", "Central", "{}"),
+                ("CTB", "619:I:1", "619", "I", "1", "順利", "Shun Lee", "中環(港澳碼頭)", "Central", "{}"),
+                ("CTB", "619:O:1", "619", "O", "1", "中環(港澳碼頭)", "Central", "順利", "Shun Lee", "{}"),
+                ("KMB", "1:O:1", "1", "O", "1", "尖沙咀", "TST", "竹園", "Chuk Yuen", "{}"),
+                ("CTB", "1:O:1", "1", "O", "1", "跑馬地", "Happy Valley", "堅尼地城", "Kennedy Town", "{}"),
+            ]
+        )
+        self.db.replace_route_stops("KMB", "619:O:1", [(1, "K_KT"), (2, "K_CEN")])
+        self.db.replace_route_stops("CTB", "619:I:1", [(1, "C_KT"), (2, "C_CEN")])
+        self.db.replace_route_stops("CTB", "619:O:1", [(1, "C_CEN"), (2, "C_SL")])
+        self.db.replace_route_stops("KMB", "1:O:1", [(1, "K_TST")])
+        self.db.replace_route_stops("CTB", "1:O:1", [(1, "C_HV")])
+
+        svc = EtaService(self.db)
+        # True joint route matches CTB 619:I:1 @ C_KT (NOT opposite CTB 619:O:1!)
+        self.assertEqual(svc.find_joint_partner("KMB", "619:O:1", "K_KT"), ("CTB", "619:I:1", "C_KT"))
+        # Unrelated same-number route 1 (Kowloon vs HK Island) must NOT match!
+        self.assertIsNone(svc.find_joint_partner("KMB", "1:O:1", "K_TST"))
+
+        # Mock live ETAs: KMB only at +54m, CTB at +13m and +25m -> merged chronologically with eta_operator tags
+        with patch("backend.services.eta_service.kmb.get_route_stop_etas", return_value=[eta_item("KMB", "619", "619:O:1", "K_KT", 54)]), \
+             patch("backend.services.eta_service.ctb.get_route_stop_etas", return_value=[eta_item("CTB", "619", "619:I:1", "C_KT", 13), eta_item("CTB", "619", "619:I:1", "C_KT", 25)]):
+            merged = svc.get_route_stop_etas("KMB", "619:O:1", "K_KT", bypass_cache=True)
+
+        self.assertEqual([e["eta_min"] for e in merged], [13, 25, 54])
+        self.assertEqual([e["eta_operator"] for e in merged], ["CTB", "CTB", "KMB"])
+        self.assertTrue(all(e["joint_operated"] for e in merged))
+
 
 if __name__ == "__main__":
     unittest.main()

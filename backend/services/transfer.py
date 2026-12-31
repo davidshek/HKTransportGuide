@@ -309,6 +309,8 @@ def compute_cascading_journeys(
                 "platform": eta0.get("platform"),
                 "remark_tc": eta0.get("remark_tc", ""),
                 "remark_en": eta0.get("remark_en", ""),
+                "eta_operator": eta0.get("eta_operator") or legs[0]["operator"],
+                "joint_operated": bool(eta0.get("joint_operated")),
                 "estimated": leg0_is_est,
             }
         ]
@@ -357,6 +359,8 @@ def compute_cascading_journeys(
                         "backup_eta_iso": backup_eta_iso,
                         "missed_by_min": missed_by_min,
                         "status": status,
+                        "caught_operator": caught_eta.get("eta_operator") or legs[k]["operator"],
+                        "joint_operated": bool(caught_eta.get("joint_operated")),
                         "estimated": False,
                         "estimate_source": None,
                         "headway_min": None,
@@ -385,6 +389,8 @@ def compute_cascading_journeys(
                         "platform": caught_eta.get("platform"),
                         "remark_tc": caught_eta.get("remark_tc", ""),
                         "remark_en": caught_eta.get("remark_en", ""),
+                        "eta_operator": caught_eta.get("eta_operator") or legs[k]["operator"],
+                        "joint_operated": bool(caught_eta.get("joint_operated")),
                         "estimated": False,
                     }
                 )

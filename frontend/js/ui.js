@@ -1,7 +1,28 @@
 import { api } from "./api.js";
 import { opLabel, pickLang, t } from "./i18n.js";
 import { icon } from "./icons.js";
-import { state } from "./state.js";
+import { savePref, state } from "./state.js";
+
+let leafletPromise = null;
+let stopMapInstance = null;
+
+export function ensureLeaflet() {
+  if (window.L) return Promise.resolve(window.L);
+  if (leafletPromise) return leafletPromise;
+  leafletPromise = new Promise((resolve, reject) => {
+    const css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
+    document.head.appendChild(css);
+
+    const script = document.createElement("script");
+    script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+    script.onload = () => resolve(window.L);
+    script.onerror = reject;
+    document.head.appendChild(script);
+  });
+  return leafletPromise;
+}
 
 // Muted Morandi-calibrated MTR line colors for Japanese editorial palette
 const MORANDI_MTR = {
@@ -94,10 +115,171 @@ export function openModal(html, onMount = null) {
 }
 
 export function closeModal() {
+  if (stopMapInstance) {
+    try {
+      stopMapInstance.remove();
+    } catch {
+      // ignore
+    }
+    stopMapInstance = null;
+  }
   const root = document.getElementById("modal-root");
   if (!root) return;
   root.classList.add("hidden");
   root.innerHTML = "";
+}
+
+export function renderStopLink(operator, stopId, nameTc, nameEn, lat = null, lng = null) {
+  const label = pickLang(nameTc, nameEn);
+  if (!label) return "";
+  const payload = JSON.stringify({
+    operator: operator || "",
+    stop_id: stopId || "",
+    name_tc: nameTc || label,
+    name_en: nameEn || label,
+    lat: lat ?? null,
+    lng: lng ?? null,
+  });
+  return `<span class="stop-link" role="button" tabindex="0" data-map-stop="${esc(payload)}">${icon("pin", 11)}<span>${esc(label)}</span></span>`;
+}
+
+export function bindStopLinks(rootEl) {
+  if (!rootEl) return;
+  rootEl.querySelectorAll("[data-map-stop]").forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      try {
+        const info = JSON.parse(el.dataset.mapStop);
+        openStopMapModal(info);
+      } catch {
+        // ignore
+      }
+    };
+  });
+}
+
+function approxDistMeters(lat1, lng1, lat2, lng2) {
+  const dLat = (lat2 - lat1) * 111320;
+  const dLng = (lng2 - lng1) * 111320 * Math.cos((lat1 * Math.PI) / 180);
+  return Math.round(Math.hypot(dLat, dLng));
+}
+
+export async function openStopMapModal({ operator = "", stop_id = "", name_tc = "", name_en = "", lat = null, lng = null } = {}) {
+  let sLat = lat;
+  let sLng = lng;
+  let tc = name_tc;
+  let en = name_en;
+
+  if ((sLat == null || sLng == null) && operator && stop_id) {
+    try {
+      const res = await api.stopInfo(operator, stop_id);
+      const st = res?.stop;
+      if (st) {
+        sLat = st.lat ?? sLat;
+        sLng = st.lng ?? sLng;
+        tc = tc || st.name_tc || "";
+        en = en || st.name_en || "";
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const title = pickLang(tc, en) || stop_id;
+  const subTitle = state.lang === "en" ? tc : en;
+
+  if (sLat == null || sLng == null) {
+    showToast(t("no_stop_coords"));
+    return;
+  }
+
+  const userLoc = state.location;
+  let distNote = "";
+  if (userLoc?.lat != null && userLoc?.lng != null) {
+    const dm = approxDistMeters(userLoc.lat, userLoc.lng, sLat, sLng);
+    if (dm < 50000) {
+      const walkM = dm <= 25 ? 1 : Math.max(1, Math.ceil(dm / 75) + (dm > 50 ? 1 : 0));
+      distNote = dm >= 1000 ? `${(dm / 1000).toFixed(1)} km` : `${dm}m · ${t("walk_approx")} ${walkM} ${t("min")}`;
+    }
+  }
+
+  const appleUrl = `https://maps.apple.com/?daddr=${encodeURIComponent(`${sLat},${sLng}`)}&dirflg=w`;
+  const googleUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(`${sLat},${sLng}`)}&travelmode=walking`;
+
+  openModal(
+    `
+    <div class="row-between mb-8">
+      <div style="min-width:0;flex:1">
+        <div class="row" style="gap:6px">
+          ${operator ? renderOpBadge(operator) : ""}
+          <h3 style="margin:0;font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(title)}</h3>
+        </div>
+        ${subTitle && subTitle !== title ? `<div class="muted small" style="margin-top:2px">${esc(subTitle)}</div>` : ""}
+        <div class="muted small mono" style="margin-top:2px">${sLat.toFixed(5)}, ${sLng.toFixed(5)}${distNote ? ` · ${esc(distNote)}` : ""}</div>
+      </div>
+      <button type="button" class="btn-icon" id="modal-close" aria-label="Close">${icon("close", 16)}</button>
+    </div>
+
+    <div id="stop-map-canvas" class="stop-map-canvas"></div>
+
+    <div class="stop-map-actions">
+      <a class="btn" href="${esc(appleUrl)}" target="_blank" rel="noopener noreferrer">${icon("map", 13)} ${esc(t("open_apple_maps"))}</a>
+      <a class="btn" href="${esc(googleUrl)}" target="_blank" rel="noopener noreferrer">${icon("gps", 13)} ${esc(t("open_google_maps"))}</a>
+      <button type="button" class="btn btn-primary" id="btn-stop-map-nearby">${icon("pin", 13)} ${esc(t("set_as_location"))}</button>
+    </div>
+    `,
+    async (sheet) => {
+      sheet.querySelector("#modal-close").onclick = closeModal;
+      sheet.querySelector("#btn-stop-map-nearby").onclick = () => {
+        state.location = { name_tc: tc || title, name_en: en || title, lat: sLat, lng: sLng };
+        savePref("location", state.location);
+        closeModal();
+        window.dispatchEvent(new CustomEvent("hktg:switch-tab", { detail: "nearby" }));
+      };
+
+      try {
+        const L = await ensureLeaflet();
+        const el = sheet.querySelector("#stop-map-canvas");
+        if (!el) return;
+        stopMapInstance = L.map(el, { zoomControl: true, attributionControl: false }).setView([sLat, sLng], 17);
+        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19 }).addTo(stopMapInstance);
+        const stopColor = routeColor(operator || "MTR", null);
+        L.circleMarker([sLat, sLng], {
+          radius: 9,
+          color: "#ffffff",
+          weight: 2.5,
+          fillColor: stopColor,
+          fillOpacity: 1,
+        })
+          .bindPopup(`<b>${esc(title)}</b>`)
+          .addTo(stopMapInstance)
+          .openPopup();
+
+        if (userLoc?.lat != null && userLoc?.lng != null) {
+          const dm = approxDistMeters(userLoc.lat, userLoc.lng, sLat, sLng);
+          if (dm >= 30 && dm <= 2500) {
+            L.circleMarker([userLoc.lat, userLoc.lng], {
+              radius: 6,
+              color: "#ffffff",
+              weight: 2,
+              fillColor: "#23415a",
+              fillOpacity: 0.95,
+            }).addTo(stopMapInstance);
+            stopMapInstance.fitBounds(
+              [
+                [sLat, sLng],
+                [userLoc.lat, userLoc.lng],
+              ],
+              { padding: [32, 32], maxZoom: 17 }
+            );
+          }
+        }
+        setTimeout(() => stopMapInstance?.invalidateSize(), 120);
+      } catch {
+        // ignore map load errors
+      }
+    }
+  );
 }
 
 export async function openBookmarkPicker({ kind, title, payload }) {
@@ -265,7 +447,7 @@ export async function openRouteDetailModal(operator, routeKey, highlightStopId =
         <div class="eta-route-info" data-load-stop-eta="${esc(s.stop_id)}">
           <span class="muted mono" style="min-width:24px">${s.seq}.</span>
           <div class="eta-dest">
-            <div class="eta-dest-main">${esc(pickLang(s.name_tc, s.name_en))}</div>
+            <div class="eta-dest-main">${renderStopLink(operator, s.stop_id, s.name_tc, s.name_en, s.lat, s.lng)}</div>
             <div class="eta-dest-sub" id="modal-eta-${esc(s.stop_id)}">${state.lang === "en" ? "Tap to check ETA" : "點擊查看實時到站"}</div>
           </div>
         </div>
@@ -346,10 +528,13 @@ export async function openRouteDetailModal(operator, routeKey, highlightStopId =
               .map((e) => {
                 const m = e.eta_min === null ? t("no_eta") : e.eta_min <= 0 ? t("arriving") : `${e.eta_min} ${t("min")}`;
                 const plat = e.platform ? ` (${t("platform")} ${e.platform})` : "";
-                return `<span class="eta-sub-pill" style="margin-right:4px;color:var(--text);font-weight:600">${esc(m)}${esc(plat)}</span>`;
+                const opTag = e.joint_operated && e.eta_operator ? ` · ${opLabel(e.eta_operator)}` : "";
+                return `<span class="eta-sub-pill" style="margin-right:4px;color:var(--text);font-weight:600">${esc(m)}${esc(plat)}${esc(opTag)}</span>`;
               })
               .join("");
           };
+
+          bindStopLinks(sheet);
 
           const loadAllBtn = sheet.querySelector("#btn-load-all-etas");
           if (loadAllBtn) {

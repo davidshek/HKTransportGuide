@@ -58,6 +58,15 @@ const serverApi = {
     if (operators && operators.length) p.set("operators", operators.join(","));
     return req(`./api/nearby?${p.toString()}`);
   },
+  nearbyStops: (lat, lng, radius = 300, limit = 24) => {
+    const p = new URLSearchParams({
+      lat: String(lat),
+      lng: String(lng),
+      radius: String(radius),
+      limit: String(limit),
+    });
+    return req(`./api/nearby/stops?${p.toString()}`);
+  },
   places: (q) => req(`./api/places?q=${encodeURIComponent(q)}`),
   search: (q, operators = []) => {
     const p = new URLSearchParams({ q });

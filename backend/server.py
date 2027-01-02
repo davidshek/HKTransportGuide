@@ -273,6 +273,15 @@ class HKTGRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"places": search_hk_places(q, limit=8)})
                 return
 
+            if path == "/api/nearby/stops":
+                lat = float((qs.get("lat") or ["22.3193"])[0])
+                lng = float((qs.get("lng") or ["114.1694"])[0])
+                radius = min(1500.0, max(50.0, float((qs.get("radius") or ["300"])[0])))
+                limit = min(50, max(1, int((qs.get("limit") or ["24"])[0])))
+                stops = self.ctx.db.find_nearby_stops(lat=lat, lng=lng, radius_m=radius, limit=limit)
+                self._send_json({"stops": stops})
+                return
+
             if path == "/api/nearby":
                 lat = float((qs.get("lat") or ["22.3193"])[0])
                 lng = float((qs.get("lng") or ["114.1694"])[0])

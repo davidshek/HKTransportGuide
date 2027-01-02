@@ -1,4 +1,4 @@
-const CACHE_NAME = "hktg-shell-v13";
+const CACHE_NAME = "hktg-shell-v14";
 const SHELL_ASSETS = [
   "./",
   "./index.html",

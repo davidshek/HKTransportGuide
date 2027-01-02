@@ -1219,13 +1219,18 @@ function renderCandidatesSection(container) {
       const cand = seg?.candidates?.[Number(cIdxStr)];
       if (!cand) return;
       const st = cand.alight_stop;
+      const legRef = tr.legs[Number(sIdxStr)];
       openStopMapModal({
-        operator: tr.legs[Number(sIdxStr)]?.operator || "",
+        operator: legRef?.operator || "",
         stop_id: st.stop_id,
         name_tc: st.name_tc,
         name_en: st.name_en,
         lat: st.lat,
         lng: st.lng,
+        route_key: legRef?.route_key || "",
+        route_code: legRef?.route?.route_code || "",
+        color: legRef?.route?.extra?.color || null,
+        seq: st.seq ?? null,
       });
     };
   });
@@ -1561,9 +1566,19 @@ function renderEvaluationSection(container) {
       `;
     }
 
-    const boardStopLink = renderStopLink(lp.operator, lp.board_stop_id, lp.board_stop_name_tc, lp.board_stop_name_en);
+    const boardStopLink = renderStopLink(lp.operator, lp.board_stop_id, lp.board_stop_name_tc, lp.board_stop_name_en, null, null, {
+      route_key: lp.route_key,
+      route_code: lp.route_code,
+      color: lp.color,
+      seq: lp.board_stop_seq ?? null,
+    });
     const alightStopLink = alightName
-      ? renderStopLink(lp.operator, lp.alight_stop_id, lp.alight_stop_name_tc, lp.alight_stop_name_en)
+      ? renderStopLink(lp.operator, lp.alight_stop_id, lp.alight_stop_name_tc, lp.alight_stop_name_en, null, null, {
+          route_key: lp.route_key,
+          route_code: lp.route_code,
+          color: lp.color,
+          seq: lp.alight_stop_seq ?? null,
+        })
       : "";
 
     const isFinalLeg = i === j.legs.length - 1;

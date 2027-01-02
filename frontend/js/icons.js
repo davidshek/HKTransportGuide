@@ -23,6 +23,7 @@ const PATHS = {
   walk: '<circle cx="13" cy="5" r="1.6"/><path d="M10.5 20l1.5-5.5 2.5 2v3.5M9.5 12.5l2.5-3 2.5 1.5 2.5-1M8 17l2.5-4.5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   bolt: '<path d="M13 3L5.5 13h5.5l-1 8L18.5 11H13l0-8z"/>',
+  chevronLeft: '<path d="M15 6l-6 6 6 6"/>',
   chevronRight: '<path d="M9 6l6 6-6 6"/>',
   chevronDown: '<path d="M6 9l6 6 6-6"/>',
   chevronUp: '<path d="M6 15l6-6 6 6"/>',

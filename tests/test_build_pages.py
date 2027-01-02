@@ -51,7 +51,7 @@ class TestBuildPages(unittest.TestCase):
             self.assertIn("./manifest.json", html)
 
             sw = (out_dir / "sw.js").read_text(encoding="utf-8")
-            self.assertIn("hktg-shell-v13", sw)
+            self.assertIn("hktg-shell-v14", sw)
             self.assertIn("./js/icons.js", sw)
             self.assertIn("./js/version.js", sw)
             ver_js = (out_dir / "js" / "version.js").read_text(encoding="utf-8")
@@ -279,6 +279,10 @@ globalThis.fetch = async (url) => {{
     }}
   }} finally {{
     Date.now = realDateNow;
+  }}
+  const nbStops = await staticApi.nearbyStops(22.3106, 114.2294, 300, 10);
+  if (!nbStops.stops || nbStops.stops.length < 2) {{
+    throw new Error("nearbyStops failed to return surrounding multi-op stops: " + JSON.stringify(nbStops));
   }}
   if (typeof print === "function") print("STATIC_ENGINE_RUNTIME_OK");
   else console.log("STATIC_ENGINE_RUNTIME_OK");

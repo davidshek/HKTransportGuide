@@ -1238,6 +1238,33 @@ export const staticApi = {
     }
   },
 
+  async nearbyStops(lat, lng, radius = 300, limit = 24) {
+    await ensureCatalog();
+    const candidates = [];
+    for (const op of OPS) {
+      const sm = catalog.stopsByOp[op];
+      if (!sm) continue;
+      for (const s of sm.values()) {
+        if (s.lat == null || s.lng == null) continue;
+        if (Math.abs(s.lat - lat) > 0.01 || Math.abs(s.lng - lng) > 0.012) continue;
+        const dist = haversineM(lat, lng, s.lat, s.lng);
+        if (dist <= radius) {
+          candidates.push({
+            operator: op,
+            stop_id: s.stop_id,
+            name_tc: s.name_tc,
+            name_en: s.name_en,
+            lat: s.lat,
+            lng: s.lng,
+            distance_m: Math.round(dist),
+          });
+        }
+      }
+    }
+    candidates.sort((a, b) => a.distance_m - b.distance_m);
+    return { stops: candidates.slice(0, limit) };
+  },
+
   async nearby(lat, lng, radius = 400, operators = [], refresh = false) {
     await ensureCatalog();
     const targetOps = operators && operators.length ? operators : OPS;

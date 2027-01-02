@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
+from backend.config import APP_VERSION
 from backend.db import Database
 from scripts.build_pages import build_bundle
 
@@ -26,6 +27,7 @@ class TestBuildPages(unittest.TestCase):
             db.replace_route_timetables([("KMB", "271", "O", "1123", 12.1, '{"weekday":{"first":"05:30","last":"23:55","periods":[]}}')])
 
             manifest = build_bundle(out_dir=out_dir, from_db=db_path, sync_all=False)
+            self.assertEqual(manifest["app_version"], APP_VERSION)
             self.assertEqual(manifest["operators"]["KMB"]["stops_count"], 1)
             self.assertEqual(manifest["operators"]["KMB"]["routes_count"], 1)
             self.assertEqual(manifest["timetables"]["count"], 1)
@@ -49,8 +51,11 @@ class TestBuildPages(unittest.TestCase):
             self.assertIn("./manifest.json", html)
 
             sw = (out_dir / "sw.js").read_text(encoding="utf-8")
-            self.assertIn("hktg-shell-v12", sw)
+            self.assertIn("hktg-shell-v13", sw)
             self.assertIn("./js/icons.js", sw)
+            self.assertIn("./js/version.js", sw)
+            ver_js = (out_dir / "js" / "version.js").read_text(encoding="utf-8")
+            self.assertIn(f'APP_VERSION = "{APP_VERSION}"', ver_js)
             self.assertIn('url.pathname.includes("/static-data/")', sw)
             self.assertNotIn('fetch(event.request, { cache: "no-store" })', sw)
 
@@ -115,8 +120,7 @@ class TestBuildPages(unittest.TestCase):
             self.skipTest("Neither jsc nor node available")
 
         harness = f"""
-const now = Date.now();
-const isoPlus = (m) => new Date(now + m * 60000).toISOString();
+const isoPlus = (m) => new Date(Date.now() + m * 60000).toISOString();
 const mockManifest = {{
   generated_at: "2026-12-31T00:00:00Z",
   operators: {{

@@ -2,6 +2,8 @@ import { api } from "./api.js";
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
 import { persistTransferDraft, savePref, state } from "./state.js";
+import { closeModal, esc, openModal, showToast } from "./ui.js";
+import { APP_VERSION } from "./version.js";
 import { refreshBookmarksInPlace, renderBookmarks } from "./views/bookmarks.js";
 import { refreshNearbyInPlace, renderNearby } from "./views/nearby.js";
 import { renderSearch } from "./views/search.js";
@@ -9,9 +11,17 @@ import { refreshTransfersInPlace, renderTransfers } from "./views/transfers.js";
 
 const AUTO_REFRESH_SEC = 60;
 const AUTO_GPS_RESUME_MS = 120000;
+const VERSION_CHECK_INTERVAL_MS = 120000;
 let isRefreshing = false;
 let hiddenAt = null;
 let autoGpsInFlight = false;
+let lastVersionCheckMs = 0;
+let versionInfo = {
+  remoteVersion: null,
+  generatedAt: "",
+  totalStops: 0,
+  staticMode: false,
+};
 
 function tryAutoLocateNearby() {
   if (autoGpsInFlight || !navigator.geolocation) return;
@@ -48,6 +58,7 @@ function tryAutoLocateNearby() {
 
 const mainEl = document.getElementById("app-main");
 const titleEl = document.getElementById("app-title");
+const btnVersion = document.getElementById("btn-version");
 const syncBadgeEl = document.getElementById("sync-badge");
 const btnRefresh = document.getElementById("btn-refresh");
 const refreshIcon = document.getElementById("refresh-icon");
@@ -62,6 +73,145 @@ function applyTheme() {
   if (meta) meta.setAttribute("content", state.theme === "dark" ? "#111110" : "#f7f6f2");
 }
 
+function formatHkDateTime(iso) {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  const hk = new Date(d.getTime() + 8 * 3600000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${hk.getUTCFullYear()}-${pad(hk.getUTCMonth() + 1)}-${pad(hk.getUTCDate())} ${pad(hk.getUTCHours())}:${pad(hk.getUTCMinutes())}`;
+}
+
+function renderVersionPill() {
+  if (!btnVersion) return;
+  const hasUpdate = Boolean(versionInfo.remoteVersion && versionInfo.remoteVersion !== APP_VERSION);
+  btnVersion.classList.toggle("has-update", hasUpdate);
+  btnVersion.innerHTML = `v${esc(APP_VERSION)}${hasUpdate ? `<span class="ver-dot" aria-hidden="true"></span>` : ""}`;
+  btnVersion.title = hasUpdate
+    ? `${t("ver_new_available")}: v${versionInfo.remoteVersion}`
+    : `${t("ver_modal_title")} (v${APP_VERSION})`;
+}
+
+async function checkRemoteVersion(force = false) {
+  const now = Date.now();
+  if (!force && now - lastVersionCheckMs < VERSION_CHECK_INTERVAL_MS) return versionInfo;
+  lastVersionCheckMs = now;
+  try {
+    const resp = await fetch(`./static-data/manifest.json?t=${now}`, { cache: "no-store" });
+    if (resp.ok) {
+      const m = await resp.json();
+      if (m && typeof m === "object") {
+        if (m.app_version) versionInfo.remoteVersion = String(m.app_version);
+        if (m.generated_at) versionInfo.generatedAt = String(m.generated_at);
+        const ops = m.operators || {};
+        const count = Object.values(ops).reduce((acc, o) => acc + Number(o?.stops_count || 0), 0);
+        if (count > 0) versionInfo.totalStops = count;
+        versionInfo.staticMode = true;
+        renderVersionPill();
+        return versionInfo;
+      }
+    }
+  } catch {
+    // Fallback to API sync status (local Python server mode)
+  }
+  try {
+    const st = await api.syncStatus();
+    if (st?.app_version) versionInfo.remoteVersion = String(st.app_version);
+    if (st?.generated_at) versionInfo.generatedAt = String(st.generated_at);
+    renderVersionPill();
+  } catch {
+    // ignore
+  }
+  return versionInfo;
+}
+
+async function forceRefreshApp() {
+  showToast(t("ver_updating"));
+  try {
+    if ("serviceWorker" in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    }
+    if ("caches" in window) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+  } catch {
+    // continue reload even if cache clearing partially fails
+  }
+  const url = new URL(window.location.href);
+  url.searchParams.set("_v", String(Date.now()));
+  window.location.replace(url.toString());
+}
+
+function openVersionModal() {
+  const renderSheetHtml = () => {
+    const hasUpdate = Boolean(versionInfo.remoteVersion && versionInfo.remoteVersion !== APP_VERSION);
+    const remoteText = versionInfo.remoteVersion ? `v${versionInfo.remoteVersion}` : t("ver_unknown");
+    return `
+      <div class="row-between mb-8">
+        <div class="fw-700" style="font-size:15px">${esc(t("ver_modal_title"))}</div>
+        <button type="button" class="btn-icon" id="ver-modal-close" aria-label="Close">${icon("close", 16)}</button>
+      </div>
+      ${
+        hasUpdate
+          ? `<div class="ver-update-banner mb-8">
+               <span class="fw-700">${esc(t("ver_new_available"))}：v${esc(versionInfo.remoteVersion)}</span>
+             </div>`
+          : ""
+      }
+      <div class="card" style="margin-bottom:10px;padding:10px 12px">
+        <div class="row-between" style="padding:5px 0;border-bottom:1px solid var(--border)">
+          <span class="small muted">${esc(t("ver_current"))}</span>
+          <span class="mono fw-700">v${esc(APP_VERSION)}</span>
+        </div>
+        <div class="row-between" style="padding:5px 0;border-bottom:1px solid var(--border)">
+          <span class="small muted">${esc(t("ver_remote"))}</span>
+          <span class="mono" style="color:${hasUpdate ? "var(--accent)" : "var(--ok)"};font-weight:600">${esc(remoteText)}${
+            versionInfo.remoteVersion && !hasUpdate ? ` · ${esc(t("ver_up_to_date"))}` : ""
+          }</span>
+        </div>
+        <div class="row-between" style="padding:5px 0;border-bottom:1px solid var(--border)">
+          <span class="small muted">${esc(t("ver_data_updated"))}</span>
+          <span class="mono small">${esc(formatHkDateTime(versionInfo.generatedAt))}</span>
+        </div>
+        <div class="row-between" style="padding:5px 0">
+          <span class="small muted">${esc(t("ver_total_stops"))}</span>
+          <span class="mono small">${versionInfo.totalStops ? `${versionInfo.totalStops.toLocaleString()} 站` : "-"}</span>
+        </div>
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn btn-sm" id="btn-ver-check">${icon("refresh", 13)} ${esc(t("ver_check_btn"))}</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-ver-force">${icon("download", 13)} ${esc(t("ver_force_update"))}</button>
+      </div>
+    `;
+  };
+
+  openModal(renderSheetHtml(), (sheet) => {
+    const bindSheet = () => {
+      const closeBtn = sheet.querySelector("#ver-modal-close");
+      if (closeBtn) closeBtn.onclick = closeModal;
+      const checkBtn = sheet.querySelector("#btn-ver-check");
+      if (checkBtn) {
+        checkBtn.onclick = async () => {
+          checkBtn.disabled = true;
+          await checkRemoteVersion(true);
+          sheet.innerHTML = renderSheetHtml();
+          bindSheet();
+          if (versionInfo.remoteVersion && versionInfo.remoteVersion !== APP_VERSION) {
+            showToast(t("ver_checked_new", { v: versionInfo.remoteVersion }));
+          } else {
+            showToast(t("ver_checked_latest"));
+          }
+        };
+      }
+      const forceBtn = sheet.querySelector("#btn-ver-force");
+      if (forceBtn) forceBtn.onclick = () => forceRefreshApp();
+    };
+    bindSheet();
+  });
+}
+
 function applyLangChrome() {
   document.documentElement.lang = state.lang === "en" ? "en" : "zh-Hant";
   titleEl.textContent = t("app_title");
@@ -69,6 +219,7 @@ function applyLangChrome() {
   document.querySelectorAll("[data-i18n]").forEach((el) => {
     el.textContent = t(el.dataset.i18n);
   });
+  renderVersionPill();
 }
 
 function updateNavActive() {
@@ -135,6 +286,14 @@ async function pollSyncStatus() {
     const keys = Object.keys(ops);
     const indexing = keys.filter((k) => ["syncing", "syncing_routes", "routes_ready", "indexing"].includes(ops[k].status));
     const totalStops = keys.reduce((acc, k) => acc + (ops[k].stops_count || 0), 0);
+    if (totalStops > 0) versionInfo.totalStops = totalStops;
+    if (st.app_version) versionInfo.remoteVersion = String(st.app_version);
+    if (st.generated_at) versionInfo.generatedAt = String(st.generated_at);
+    else {
+      const firstUpdated = keys.map((k) => ops[k]?.updated_at).find(Boolean);
+      if (firstUpdated && !versionInfo.generatedAt) versionInfo.generatedAt = String(firstUpdated);
+    }
+    renderVersionPill();
 
     if (!keys.length || indexing.length > 0) {
       syncBadgeEl.classList.add("syncing");
@@ -169,6 +328,13 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
 });
 
 btnRefresh.onclick = () => refreshCurrentViewSilent();
+
+if (btnVersion) {
+  btnVersion.onclick = () => {
+    openVersionModal();
+    checkRemoteVersion(true);
+  };
+}
 
 btnLang.onclick = () => {
   state.lang = state.lang === "tc" ? "en" : "tc";
@@ -276,6 +442,7 @@ document.addEventListener("visibilitychange", () => {
   }
   const awayMs = hiddenAt ? Date.now() - hiddenAt : 0;
   hiddenAt = null;
+  checkRemoteVersion(false);
   if (awayMs >= AUTO_GPS_RESUME_MS && state.tab === "nearby" && !isUserInteracting()) {
     tryAutoLocateNearby();
     return;
@@ -285,6 +452,17 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+// Strip temporary cache-busting query param after force-refresh
+try {
+  const curUrl = new URL(window.location.href);
+  if (curUrl.searchParams.has("_v")) {
+    curUrl.searchParams.delete("_v");
+    window.history.replaceState({}, "", curUrl.toString());
+  }
+} catch {
+  // ignore
+}
+
 // Register PWA Service Worker (relative path supports GitHub Pages subpaths)
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("./sw.js").catch(() => {});
@@ -293,6 +471,7 @@ if ("serviceWorker" in navigator) {
 applyTheme();
 applyLangChrome();
 pollSyncStatus();
+checkRemoteVersion(true);
 renderCurrentView(false).then(() => {
   tryAutoLocateNearby();
 });

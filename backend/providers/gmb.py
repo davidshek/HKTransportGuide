@@ -131,7 +131,7 @@ def _ingest_route_variants(
 
 def hydrate_route_code(db: Database, region: str, route_code: str, fetch_coords: bool = True) -> List[Dict[str, Any]]:
     """Fetch full route_id, directions, and stops for a GMB (region, route_code)."""
-    res = get_json(f"{BASE}/route/{region}/{route_code}", timeout=15.0, retries=2)
+    res = get_json(f"{BASE}/route/{region}/{route_code}", timeout=12.0, retries=1)
     variants = res.get("data") or []
     return _ingest_route_variants(
         db,

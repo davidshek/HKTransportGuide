@@ -11,7 +11,7 @@ import socketserver
 from typing import Any, Dict, Optional
 import urllib.parse
 
-from .config import DB_PATH, FRONTEND_DIR, HOST, PORT
+from .config import APP_VERSION, DB_PATH, FRONTEND_DIR, HOST, PORT
 from .db import Database
 from .providers import kmb as kmb_provider
 from .providers import mtr_bus as mtr_bus_provider
@@ -263,7 +263,9 @@ class HKTGRequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/sync/status":
-                self._send_json(self.ctx.db.get_sync_status())
+                st = self.ctx.db.get_sync_status()
+                st["app_version"] = APP_VERSION
+                self._send_json(st)
                 return
 
             if path == "/api/places":

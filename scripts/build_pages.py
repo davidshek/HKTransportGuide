@@ -22,7 +22,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from backend.config import FRONTEND_DIR, OPERATORS
+from backend.config import APP_VERSION, FRONTEND_DIR, OPERATORS
 from backend.db import Database
 from backend.providers import ctb, gmb, gtfs_timetable, kmb, lrt, mtr, mtr_bus
 
@@ -69,17 +69,19 @@ def sync_all_operators(db: Database, max_workers: int = 12) -> None:
     logger.info("Fetching CTB stop coordinates for %d unique stops...", len(all_ctb_sids))
     ctb.ensure_stops_metadata(db, sorted(all_ctb_sids), max_workers=max_workers)
 
-    # Full GMB route hydration & stop coords with rate-limit-safe concurrency & retries
-    gmb_workers = max(1, min(max_workers, 6))
+    # Full GMB route hydration & stop coords with bounded retry so CI stays inside ~10-12 min
+    gmb_workers = max(1, min(max_workers, 10))
 
-    def _gmb_one(row):
+    def _gmb_one(row, deadline=None):
+        if deadline is not None and time.monotonic() > deadline:
+            return False
         try:
             gmb.hydrate_route_code(db, row["service_type"], row["route_code"], fetch_coords=False)
             return True
         except Exception:
             return False
 
-    for attempt in range(1, 4):
+    for attempt in range(1, 3):
         conn = db.connect()
         try:
             gmb_placeholders = conn.execute(
@@ -89,20 +91,18 @@ def sync_all_operators(db: Database, max_workers: int = 12) -> None:
             conn.close()
         if not gmb_placeholders:
             break
-        logger.info("Hydrating %d GMB routes (pass %d/3, workers=%d)...", len(gmb_placeholders), attempt, gmb_workers)
+        # Cap retry pass to 180s so permanently broken upstream GMB endpoints never bloat CI time
+        pass_deadline = (time.monotonic() + 180.0) if attempt > 1 else None
+        logger.info("Hydrating %d GMB routes (pass %d/2, workers=%d)...", len(gmb_placeholders), attempt, gmb_workers)
         with ThreadPoolExecutor(max_workers=gmb_workers) as pool:
-            list(pool.map(_gmb_one, gmb_placeholders))
-        if attempt < 3:
-            time.sleep(2.0)
-
-    for coord_pass in range(1, 3):
-        missing_gmb = db.get_missing_coord_stop_ids("GMB", limit=20000)
-        if not missing_gmb:
-            break
-        logger.info("Fetching GMB wgs84 coordinates for %d unique stops (pass %d/2)...", len(missing_gmb), coord_pass)
-        gmb.ensure_stops_coords(db, missing_gmb, max_workers=gmb_workers)
-        if coord_pass < 2:
+            list(pool.map(lambda r: _gmb_one(r, pass_deadline), gmb_placeholders))
+        if attempt < 2:
             time.sleep(1.5)
+
+    missing_gmb = db.get_missing_coord_stop_ids("GMB", limit=20000)
+    if missing_gmb:
+        logger.info("Fetching GMB wgs84 coordinates for %d unique stops...", len(missing_gmb))
+        gmb.ensure_stops_coords(db, missing_gmb, max_workers=gmb_workers)
 
     # Retry KMB route-stop after CTB/GMB cooldown if KMB CloudFront rate-limited the initial burst
     if db.count_operator_records("KMB")["route_stops"] == 0:
@@ -121,6 +121,7 @@ def export_static_data(db: Database, out_dir: Path) -> Dict[str, Any]:
 
     manifest: Dict[str, Any] = {
         "version": 1,
+        "app_version": APP_VERSION,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "operators": {},
     }

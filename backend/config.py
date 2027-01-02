@@ -8,6 +8,8 @@ DATA_DIR = ROOT_DIR / "data"
 FRONTEND_DIR = ROOT_DIR / "frontend"
 DB_PATH = Path(os.environ.get("HKTG_DB_PATH", str(DATA_DIR / "hk_transport.db")))
 
+APP_VERSION = "1.7.3"
+
 HOST = os.environ.get("HKTG_HOST", "0.0.0.0")
 PORT = int(os.environ.get("HKTG_PORT", "8788"))
 

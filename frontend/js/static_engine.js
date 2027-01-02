@@ -1192,7 +1192,12 @@ export const staticApi = {
         route_stops_count: m.route_stops_count || 0,
       };
     }
-    return { operators, static_mode: true };
+    return {
+      operators,
+      static_mode: true,
+      app_version: catalog.manifest?.app_version || null,
+      generated_at: catalog.manifest?.generated_at || "",
+    };
   },
 
   async triggerSync() {

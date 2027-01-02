@@ -888,6 +888,7 @@ html, body {
 }
 
 .tl-wait-box.no_eta,
+.tl-wait-box.before_first_bus,
 .tl-wait-box.after_last_bus {
   background: var(--bad-bg);
   border-color: var(--border);
@@ -1069,6 +1070,50 @@ html, body {
   min-width: 0;
   flex: 1;
   cursor: pointer;
+}
+
+.bm-row-main.bm-row-stacked {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.bm-row-main.bm-row-stacked .bm-row-text {
+  width: 100%;
+}
+
+.bm-row-main.bm-row-stacked .bm-badges-mini {
+  flex-wrap: wrap;
+}
+
+.bm-row-main.bm-row-stacked .bm-badges-mini .route-badge {
+  min-width: 34px;
+  padding: 2px 5px;
+  font-size: 11.5px;
+}
+
+.ride-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-soft);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.btn-reset-link {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 1px 4px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .bm-row-text {

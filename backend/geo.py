@@ -123,6 +123,8 @@ def estimate_ride_minutes(distance_m: float, stop_count: int, operator: str) -> 
 def estimate_segmented_ride_minutes(stops_segment: Sequence[Dict[str, Any]], operator: str) -> int:
     """Estimate ride time using per-hop speed tiers (urban vs arterial vs highway/tunnel).
 
+    For MTR, uses a 4-tier station-spacing physics model capturing urban accel/decel + dwell
+    overhead on dense hops vs high-speed tunnel / suburban / express stretches.
     For HK buses/minibuses, long consecutive stop spacing (> 2 km) reliably indicates
     expressway or tunnel corridors (e.g., Lung Cheung Rd, Tolo Hwy, Tsuen Wan Rd, CHT/WHT),
     preventing long cross-district trips from being over-estimated at slow urban speeds.
@@ -139,7 +141,15 @@ def estimate_segmented_ride_minutes(stops_segment: Sequence[Dict[str, Any]], ope
         d = haversine_m(float(pts[i]["lat"]), float(pts[i]["lng"]), float(pts[i + 1]["lat"]), float(pts[i + 1]["lng"]))
         if op == "MTR":
             eff_km = (d * 1.08) / 1000.0
-            total_min += (eff_km / 45.0) * 60.0 + dwell
+            if d >= 4500.0:
+                speed_kmh = 92.0   # Long express / suburban stretches (TCL, AEL, EAL)
+            elif d >= 2500.0:
+                speed_kmh = 70.0   # Cross-harbour tunnel / fast inter-district runs
+            elif d >= 1200.0:
+                speed_kmh = 54.0   # Standard urban inter-station runs
+            else:
+                speed_kmh = 42.0   # Dense urban hops with heavy accel/decel share
+            total_min += (eff_km / speed_kmh) * 60.0 + 0.70
         elif op == "LRT":
             eff_km = (d * 1.12) / 1000.0
             total_min += (eff_km / 20.0) * 60.0 + dwell
@@ -155,4 +165,5 @@ def estimate_segmented_ride_minutes(stops_segment: Sequence[Dict[str, Any]], ope
             total_min += (eff_km / speed_kmh) * 60.0 + dwell
 
     # Subtract final destination dwell
-    return max(1, int(round(max(1.0, total_min - dwell))))
+    end_dwell = 0.35 if op == "MTR" else dwell
+    return max(1, int(round(max(1.0, total_min - end_dwell))))

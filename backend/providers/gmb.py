@@ -63,17 +63,23 @@ def sync_route_catalog(db: Database) -> int:
         raise
 
 
-def hydrate_route_code(db: Database, region: str, route_code: str, fetch_coords: bool = True) -> List[Dict[str, Any]]:
-    """Fetch full route_id, directions, and stops for a GMB (region, route_code)."""
-    res = get_json(f"{BASE}/route/{region}/{route_code}", timeout=15.0, retries=1)
-    variants = res.get("data") or []
+def _ingest_route_variants(
+    db: Database,
+    variants: Sequence[Dict[str, Any]],
+    fallback_region: str = "",
+    fallback_route_code: str = "",
+    fetch_coords: bool = True,
+) -> List[Dict[str, Any]]:
     route_rows = []
     hydrated_keys: List[Tuple[str, int, int]] = []
+    placeholders_to_remove: Set[str] = set()
 
-    for v in variants:
+    for v in variants or []:
         rid = v.get("route_id")
         if not rid:
             continue
+        region = (v.get("region") or fallback_region or "").strip()
+        route_code = str(v.get("route_code") or fallback_route_code or "").strip()
         desc_tc = (v.get("description_tc") or "").strip()
         desc_en = (v.get("description_en") or "").strip()
         for d in v.get("directions") or []:
@@ -83,7 +89,7 @@ def hydrate_route_code(db: Database, region: str, route_code: str, fetch_coords:
                 (
                     "GMB",
                     rk,
-                    str(route_code),
+                    route_code,
                     str(rseq),
                     region,
                     (d.get("orig_tc") or "").strip(),
@@ -104,11 +110,13 @@ def hydrate_route_code(db: Database, region: str, route_code: str, fetch_coords:
                 )
             )
             hydrated_keys.append((rk, int(rid), rseq))
+        if region and route_code:
+            placeholders_to_remove.add(f"CATALOG:{region}:{route_code}")
 
     if route_rows:
         db.upsert_routes(route_rows)
-        # Remove catalog placeholder now that real route_ids exist
-        _delete_placeholder(db, f"CATALOG:{region}:{route_code}")
+        for ph in placeholders_to_remove:
+            _delete_placeholder(db, ph)
 
     all_stop_ids: List[str] = []
     for rk, rid, rseq in hydrated_keys:
@@ -119,6 +127,27 @@ def hydrate_route_code(db: Database, region: str, route_code: str, fetch_coords:
         ensure_stops_coords(db, all_stop_ids)
 
     return [db.get_route("GMB", rk) for rk, _, _ in hydrated_keys if db.get_route("GMB", rk)]
+
+
+def hydrate_route_code(db: Database, region: str, route_code: str, fetch_coords: bool = True) -> List[Dict[str, Any]]:
+    """Fetch full route_id, directions, and stops for a GMB (region, route_code)."""
+    res = get_json(f"{BASE}/route/{region}/{route_code}", timeout=15.0, retries=2)
+    variants = res.get("data") or []
+    return _ingest_route_variants(
+        db,
+        variants,
+        fallback_region=region,
+        fallback_route_code=route_code,
+        fetch_coords=fetch_coords,
+    )
+
+
+def hydrate_route_by_id(db: Database, route_id: int, fetch_coords: bool = True) -> List[Dict[str, Any]]:
+    """Auto-hydrate a GMB route directly from its numeric route_id (e.g. 2008629)."""
+    res = get_json(f"{BASE}/route/{int(route_id)}", timeout=15.0, retries=2)
+    raw = res.get("data")
+    variants = raw if isinstance(raw, list) else ([raw] if isinstance(raw, dict) else [])
+    return _ingest_route_variants(db, variants, fetch_coords=fetch_coords)
 
 
 def sync_route_stops(db: Database, route_id: int, route_seq: int, fetch_coords: bool = True) -> List[str]:

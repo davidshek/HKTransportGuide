@@ -169,6 +169,12 @@ class SyncManager:
                         route = hydrated[0]
                         route_key = route["route_key"]
                         stops = self.db.get_route_stops("GMB", route_key)
+                elif not route and ":" in route_key:
+                    parts = route_key.split(":", 1)
+                    if parts[0].isdigit() and parts[1].isdigit():
+                        gmb.hydrate_route_by_id(self.db, int(parts[0]), fetch_coords=True)
+                        route = self.db.get_route("GMB", route_key)
+                        stops = self.db.get_route_stops("GMB", route_key)
                 elif route and not stops:
                     rid = route["extra"].get("route_id")
                     rseq = route["extra"].get("route_seq", 1)

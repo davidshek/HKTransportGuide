@@ -188,13 +188,27 @@ def evaluate_transfer(
     leg_etas: List[List[Dict[str, Any]]] = [[] for _ in legs]
     leg_timetables: List[Optional[Dict[str, Any]]] = [None for _ in legs]
 
+    effective_legs: List[Dict[str, Any]] = []
     for idx, leg in enumerate(legs):
-        op = str(leg["operator"]).upper()
-        rk = str(leg["route_key"])
+        leg_copy = dict(leg)
+        op = str(leg_copy["operator"]).upper()
+        rk = str(leg_copy["route_key"])
         route = db.get_route(op, rk)
         if route:
             gtfs_rid = str(route["extra"].get("route_id") or "") or None
             leg_timetables[idx] = db.get_route_timetable(op, route["route_code"], route["direction"], gtfs_route_id=gtfs_rid)
+        if op == "MTR" and not leg_copy.get("manual_ride") and leg_copy.get("board_stop_id") and leg_copy.get("alight_stop_id"):
+            r_stops = db.get_route_stops("MTR", rk)
+            b_obj = next((s for s in r_stops if s["stop_id"] == str(leg_copy["board_stop_id"])), None)
+            a_obj = next(
+                (s for s in r_stops if s["stop_id"] == str(leg_copy["alight_stop_id"]) and (not b_obj or s["seq"] > b_obj["seq"])),
+                None,
+            )
+            if b_obj and a_obj:
+                seg_stops = _stops_between(r_stops, b_obj["seq"], a_obj["seq"])
+                if len(seg_stops) >= 2:
+                    leg_copy["ride_min"] = estimate_segmented_ride_minutes(seg_stops, "MTR")
+        effective_legs.append(leg_copy)
 
     with ThreadPoolExecutor(max_workers=len(legs)) as pool:
         futs = {}
@@ -225,7 +239,7 @@ def evaluate_transfer(
                 leg_etas[idx] = []
 
     return compute_cascading_journeys(
-        legs=legs,
+        legs=effective_legs,
         transfers=transfers,
         leg_etas=leg_etas,
         mode=mode,
@@ -415,8 +429,9 @@ def compute_cascading_journeys(
             last_live_iso = last_live_dt.isoformat() if last_live_dt else None
             sched_info = lookup_schedule_headway(timetables[k] if k < len(timetables) else None, ready_dt)
 
-            if sched_info.get("after_last_bus"):
+            if sched_info.get("before_first_bus") or sched_info.get("after_last_bus"):
                 all_connected = False
+                is_before_first = bool(sched_info.get("before_first_bus"))
                 transfer_results.append(
                     {
                         "from_leg_index": k - 1,
@@ -429,11 +444,12 @@ def compute_cascading_journeys(
                         "backup_wait_min": None,
                         "backup_eta_iso": None,
                         "missed_by_min": missed_by_min,
-                        "status": "after_last_bus",
+                        "status": "before_first_bus" if is_before_first else "after_last_bus",
                         "estimated": False,
                         "estimate_source": "official_timetable",
                         "headway_min": None,
                         "last_official_eta_iso": last_live_iso,
+                        "first_bus": sched_info.get("first_bus"),
                         "last_bus": sched_info.get("last_bus"),
                     }
                 )

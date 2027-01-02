@@ -30,16 +30,23 @@ function haversineM(lat1, lng1, lat2, lng2) {
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
 }
 
-function estimateSegmentedRideMin(stopsSegment, operator) {
+function computeSegmentRideStats(stopsSegment, operator) {
   const pts = (stopsSegment || []).filter((s) => s.lat != null && s.lng != null);
-  if (pts.length < 2) return Math.max(1, (stopsSegment || []).length);
+  const rawHops = Math.max(0, (stopsSegment || []).length - 1);
+  if (pts.length < 2) {
+    return { minutes: Math.max(1, (stopsSegment || []).length), hops: rawHops, distanceKm: null };
+  }
   const op = (operator || "KMB").toUpperCase();
   const dwell = MODE_DWELL_MIN[op] || 0.3;
   let totalMin = 0;
+  let totalM = 0;
   for (let i = 0; i < pts.length - 1; i++) {
     const d = haversineM(pts[i].lat, pts[i].lng, pts[i + 1].lat, pts[i + 1].lng);
+    totalM += d;
     if (op === "MTR") {
-      totalMin += ((d * 1.08) / 1000 / 45) * 60 + dwell;
+      const effKm = (d * 1.08) / 1000;
+      const speed = d >= 4500 ? 92 : d >= 2500 ? 70 : d >= 1200 ? 54 : 42;
+      totalMin += (effKm / speed) * 60 + 0.7;
     } else if (op === "LRT") {
       totalMin += ((d * 1.12) / 1000 / 20) * 60 + dwell;
     } else {
@@ -55,7 +62,30 @@ function estimateSegmentedRideMin(stopsSegment, operator) {
       totalMin += ((d * winding) / 1000 / speed) * 60 + dwell;
     }
   }
-  return Math.max(1, Math.round(Math.max(1, totalMin - dwell)));
+  const endDwell = op === "MTR" ? 0.35 : dwell;
+  return {
+    minutes: Math.max(1, Math.round(Math.max(1, totalMin - endDwell))),
+    hops: pts.length - 1,
+    distanceKm: Number((totalM / 1000).toFixed(1)),
+  };
+}
+
+function estimateSegmentedRideMin(stopsSegment, operator) {
+  return computeSegmentRideStats(stopsSegment, operator).minutes;
+}
+
+function formatStopsDist(stats) {
+  if (!stats || !stats.hops || stats.distanceKm == null) return "";
+  return t("stops_dist_summary", { n: stats.hops, km: stats.distanceKm.toFixed(1) });
+}
+
+function getLegStopsSlice(leg, boardStopId, alightStopId) {
+  const stops = leg?.stops || [];
+  if (!stops.length || !alightStopId) return [];
+  const bObj = boardStopId ? stops.find((s) => s.stop_id === boardStopId) || stops[0] : stops[0];
+  const aObj = findAlightStopObj(stops, alightStopId, bObj?.seq ?? 0);
+  if (!bObj || !aObj || aObj.seq <= bObj.seq) return [];
+  return stops.filter((s) => s.seq >= bObj.seq && s.seq <= aObj.seq);
 }
 
 function findAlightStopObj(stops, alightStopId, minSeq = 0) {
@@ -207,14 +237,17 @@ function applyRideTimeForFinalLeg() {
     return;
   }
 
+  const startSeq = boardObj?.seq ?? stops[0].seq;
+  const segStops = stops.filter((s) => s.seq >= startSeq && s.seq <= finalAlight.seq);
+  const stats = computeSegmentRideStats(segStops, lastLeg.operator);
+  lastLeg._rideStats = stats;
+
   const saved = getSavedRideMin(lastLeg.operator, lastLeg.route_key, boardObj?.stop_id || "", finalAlight.stop_id);
   if (saved !== null) {
     lastLeg.ride_min = saved;
     lastLeg._rideFromMemory = true;
   } else if (!lastLeg._rideTouched || !lastLeg.ride_min) {
-    const startSeq = boardObj?.seq ?? stops[0].seq;
-    const segStops = stops.filter((s) => s.seq >= startSeq && s.seq <= finalAlight.seq);
-    lastLeg.ride_min = estimateSegmentedRideMin(segStops, lastLeg.operator);
+    lastLeg.ride_min = stats.minutes;
     lastLeg._rideFromMemory = false;
   }
 }
@@ -300,6 +333,20 @@ function saveRideMin(op, routeKey, boardStopId, alightStopId, minutes) {
     const key = `${op}:${routeKey}:${boardStopId || "*"}->${alightStopId}`;
     mem[key] = minutes;
     localStorage.setItem(RIDE_MEM_KEY, JSON.stringify(mem));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearSavedRideMin(op, routeKey, boardStopId, alightStopId) {
+  if (!op || !routeKey || !alightStopId) return;
+  try {
+    const mem = loadRideMemory();
+    const key = `${op}:${routeKey}:${boardStopId || "*"}->${alightStopId}`;
+    if (key in mem) {
+      delete mem[key];
+      localStorage.setItem(RIDE_MEM_KEY, JSON.stringify(mem));
+    }
   } catch {
     // ignore storage errors
   }
@@ -492,6 +539,7 @@ function renderLegBuilder(leg, idx, totalLegs) {
       const showRideStepper = Boolean(selectedAlight) && !(isSingle && tr.mode === "on_board");
       const rideVal = leg.ride_min || 10;
       const fromMem = Boolean(leg._rideFromMemory);
+      const distLabel = formatStopsDist(leg._rideStats);
       alightSelectHtml = `
         <div style="margin-top:8px">
           <label class="muted small" style="display:block;margin-bottom:4px">${esc(
@@ -512,9 +560,17 @@ function renderLegBuilder(leg, idx, totalLegs) {
             showRideStepper
               ? `
               <div class="row-between mt-8" style="flex-wrap:wrap;gap:8px">
-                <span class="small muted">${esc(isSingle ? t("est_ride") : t("final_ride_time"))}${
-                  fromMem ? ` · ${esc(t("ride_remembered"))}` : ""
-                }</span>
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                  <span class="small muted">${esc(isSingle ? t("est_ride") : t("final_ride_time"))}${
+                    fromMem ? ` · ${esc(t("ride_remembered"))}` : ""
+                  }</span>
+                  ${distLabel ? `<span class="ride-meta-chip mono">${esc(distLabel)}</span>` : ""}
+                  ${
+                    fromMem
+                      ? `<button type="button" class="btn-reset-link" data-reset-final-ride>${esc(t("reset_ride_est"))}</button>`
+                      : ""
+                  }
+                </div>
                 <div class="stepper">
                   <button type="button" data-final-ride-delta="-1">−</button>
                   <span>${rideVal}${esc(t("min_short"))}</span>
@@ -802,6 +858,28 @@ function bindTransferBuilder(container) {
     };
   });
 
+  container.querySelectorAll("[data-reset-final-ride]").forEach((btn) => {
+    btn.onclick = () => {
+      const readyLegs = tr.legs.filter((l) => l.operator && l.route_key);
+      const lastLeg = readyLegs.length === 1 ? readyLegs[0] : tr.legs[tr.legs.length - 1];
+      if (!lastLeg || !lastLeg.alight_stop_id) return;
+      const boardStop = getLastLegBoardStop();
+      if (boardStop) {
+        clearSavedRideMin(lastLeg.operator, lastLeg.route_key, boardStop.stop_id, lastLeg.alight_stop_id);
+      }
+      lastLeg._rideTouched = false;
+      lastLeg._rideFromMemory = false;
+      applyRideTimeForFinalLeg();
+      persistTransferDraft();
+      const legsWrap = container.querySelector("#transfer-legs-wrap");
+      if (legsWrap) {
+        legsWrap.innerHTML = tr.legs.map((l, i) => renderLegBuilder(l, i, tr.legs.length)).join("");
+        bindTransferBuilder(container);
+      }
+      runEvaluation(container, false, { preserveOption: true });
+    };
+  });
+
   const runLegSearch = async (idx, q) => {
     const box = container.querySelector(`#leg-search-results-${idx}`);
     if (!box) return;
@@ -914,12 +992,16 @@ function applyRideTimeForSegment(segIdx, chosen) {
     segIdx === 0
       ? leg.board_stop_id || leg.stops?.[0]?.stop_id || ""
       : tr.candidates?.segments?.[segIdx - 1]?.candidates?.[tr.selectedPairs[segIdx - 1] ?? 0]?.board_stop?.stop_id || "";
+  const segSlice = getLegStopsSlice(leg, boardId, chosen.alight_stop.stop_id);
+  const stats = segSlice.length >= 2 ? computeSegmentRideStats(segSlice, leg.operator) : null;
+  leg._rideStats = stats;
+
   const saved = getSavedRideMin(leg.operator, leg.route_key, boardId, chosen.alight_stop.stop_id);
   if (saved !== null) {
     leg.ride_min = saved;
     leg._rideFromMemory = true;
   } else if (!leg._rideTouched) {
-    leg.ride_min = chosen.estimated_ride_min || 10;
+    leg.ride_min = stats ? stats.minutes : chosen.estimated_ride_min || 10;
     leg._rideFromMemory = false;
   }
 }
@@ -1055,6 +1137,7 @@ function renderCandidatesSection(container) {
       const walkMin = tr.walkOverrides[segIdx] ?? chosen.estimated_walk_min;
       const rideMin = tr.legs[segIdx]?.ride_min ?? chosen.estimated_ride_min;
       const fromMem = Boolean(tr.legs[segIdx]?._rideFromMemory);
+      const distLabel = formatStopsDist(tr.legs[segIdx]?._rideStats);
       const showRideStepper = !(segIdx === 0 && tr.mode === "on_board");
 
       return `
@@ -1097,8 +1180,14 @@ function renderCandidatesSection(container) {
             ${
               showRideStepper
                 ? `
-                <div class="row">
+                <div class="row" style="gap:6px;flex-wrap:wrap">
                   <span class="small muted">${esc(t("est_ride"))}${fromMem ? ` · ${esc(t("ride_remembered"))}` : ""}</span>
+                  ${distLabel ? `<span class="ride-meta-chip mono">${esc(distLabel)}</span>` : ""}
+                  ${
+                    fromMem
+                      ? `<button type="button" class="btn-reset-link" data-reset-ride="${segIdx}">${esc(t("reset_ride_est"))}</button>`
+                      : ""
+                  }
                   <div class="stepper">
                     <button type="button" data-ride-delta="-1" data-seg="${segIdx}">−</button>
                     <span>${rideMin}${esc(t("min_short"))}</span>
@@ -1150,6 +1239,14 @@ function renderCandidatesSection(container) {
       tr.walkOverrides[sIdx] = chosen.estimated_walk_min;
       tr.legs[sIdx]._rideTouched = false;
       applyRideTimeForSegment(sIdx, chosen);
+      if (sIdx + 1 < segs.length) {
+        const nextSeg = segs[sIdx + 1];
+        const nextChosen = nextSeg?.candidates?.[tr.selectedPairs[sIdx + 1] ?? 0];
+        if (nextChosen && tr.legs[sIdx + 1]) {
+          tr.legs[sIdx + 1]._rideTouched = false;
+          applyRideTimeForSegment(sIdx + 1, nextChosen);
+        }
+      }
       if (sIdx === segs.length - 1) {
         const lastLeg = tr.legs[tr.legs.length - 1];
         if (lastLeg) {
@@ -1204,6 +1301,27 @@ function renderCandidatesSection(container) {
     };
   });
 
+  wrap.querySelectorAll("[data-reset-ride]").forEach((btn) => {
+    btn.onclick = () => {
+      const sIdx = Number(btn.dataset.resetRide);
+      const leg = tr.legs[sIdx];
+      const seg = tr.candidates?.segments?.[sIdx];
+      const chosen = seg?.candidates?.[tr.selectedPairs[sIdx] ?? 0];
+      if (!leg || !chosen) return;
+      const boardId =
+        sIdx === 0
+          ? leg.board_stop_id || leg.stops?.[0]?.stop_id || ""
+          : tr.candidates?.segments?.[sIdx - 1]?.candidates?.[tr.selectedPairs[sIdx - 1] ?? 0]?.board_stop?.stop_id || "";
+      clearSavedRideMin(leg.operator, leg.route_key, boardId, chosen.alight_stop.stop_id);
+      leg._rideTouched = false;
+      leg._rideFromMemory = false;
+      applyRideTimeForSegment(sIdx, chosen);
+      persistTransferDraft();
+      renderCandidatesSection(container);
+      runEvaluation(container, false);
+    };
+  });
+
   if (!allHaveMatch) {
     const resWrap = container.querySelector("#transfer-result-wrap");
     if (resWrap) resWrap.innerHTML = "";
@@ -1242,6 +1360,9 @@ function buildEvaluationPayload() {
           alight_stop_name_tc: as?.name_tc || "",
           alight_stop_name_en: as?.name_en || "",
           ride_min: as ? l.ride_min || 10 : 0,
+          manual_ride: Boolean(l._rideFromMemory),
+          ride_hops: l._rideStats?.hops ?? null,
+          ride_km: l._rideStats?.distanceKm ?? null,
           onboard_est_remaining_min: tr.mode === "on_board" ? computeOnBoardRemainingMin() : null,
         },
       ],
@@ -1314,6 +1435,9 @@ function buildEvaluationPayload() {
       alight_stop_name_tc: alightStopNameTc,
       alight_stop_name_en: alightStopNameEn,
       ride_min: idx < segs.length ? l.ride_min || 10 : alightStopId ? l.ride_min || 10 : 0,
+      manual_ride: Boolean(l._rideFromMemory),
+      ride_hops: l._rideStats?.hops ?? null,
+      ride_km: l._rideStats?.distanceKm ?? null,
       onboard_est_remaining_min: idx === 0 && tr.mode === "on_board" ? computeOnBoardRemainingMin() : null,
     };
   });
@@ -1471,7 +1595,9 @@ function renderEvaluationSection(container) {
             ? `<div class="muted small">落車站：${alightStopLink || esc(alightName)}</div>`
             : `<div class="muted small">上車站：${boardStopLink || esc(boardName)}${
                 alightName
-                  ? ` → 落車站：${alightStopLink} · ${esc(t("est_ride"))} ${lp.ride_min}${esc(t("min_short"))}（${esc(t("arrive_short"))} ${esc(formatClock(jl.alight_eta_iso))}）`
+                  ? ` → 落車站：${alightStopLink} · ${esc(t("est_ride"))} ${jl.ride_min ?? lp.ride_min}${esc(t("min_short"))}${
+                      lp.ride_hops && lp.ride_km != null ? ` (${esc(t("stops_dist_summary", { n: lp.ride_hops, km: Number(lp.ride_km).toFixed(1) }))})` : ""
+                    }（${esc(t("arrive_short"))} ${esc(formatClock(jl.alight_eta_iso))}）`
                   : ""
               }</div>`
         }
@@ -1516,6 +1642,10 @@ function renderEvaluationSection(container) {
             t("est_official_tt_hint", { hw: segTr.headway_min })
           )}</div>`;
         }
+      } else if (segTr.status === "before_first_bus") {
+        extraNote = `<div class="small" style="margin-top:4px;font-weight:500">${esc(
+          t("before_first_bus_hint", { first_bus: segTr.first_bus || "-" })
+        )}</div>`;
       } else if (segTr.status === "after_last_bus") {
         extraNote = `<div class="small" style="margin-top:4px;font-weight:500">${esc(
           t("after_last_bus_hint", { last_bus: segTr.last_bus || "-" })

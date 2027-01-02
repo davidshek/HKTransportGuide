@@ -290,10 +290,17 @@ class EtaService:
                     direction = route["direction"] if route else (parts[1] if len(parts) > 1 else "O")
                     return ctb.get_route_stop_etas(stop_id, rc, direction)
                 if op == "GMB":
-                    if route:
-                        rid = route["extra"].get("route_id")
-                        rseq = route["extra"].get("route_seq", 1)
-                        stops = self.db.get_route_stops("GMB", route_key)
+                    cur_route = route
+                    stops = self.db.get_route_stops("GMB", route_key) if cur_route else []
+                    if (not cur_route or not stops) and ":" in route_key:
+                        parts = route_key.split(":", 1)
+                        if parts[0].isdigit() and parts[1].isdigit():
+                            gmb.hydrate_route_by_id(self.db, int(parts[0]), fetch_coords=False)
+                            cur_route = self.db.get_route("GMB", route_key)
+                            stops = self.db.get_route_stops("GMB", route_key)
+                    if cur_route:
+                        rid = cur_route["extra"].get("route_id")
+                        rseq = cur_route["extra"].get("route_seq", 1)
                         match = next((s for s in stops if s["stop_id"] == str(stop_id)), None)
                         if rid and match:
                             return gmb.get_route_stop_etas(
@@ -301,9 +308,9 @@ class EtaService:
                                 int(rseq),
                                 int(match["seq"]),
                                 str(stop_id),
-                                route_code=route["route_code"],
-                                dest_tc=route["dest_tc"],
-                                dest_en=route["dest_en"],
+                                route_code=cur_route["route_code"],
+                                dest_tc=cur_route["dest_tc"],
+                                dest_en=cur_route["dest_en"],
                             )
                     return []
                 if op == "MTR":

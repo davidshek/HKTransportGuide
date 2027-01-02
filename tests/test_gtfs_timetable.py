@@ -84,6 +84,30 @@ class TestGtfsTimetable(unittest.TestCase):
         self.assertEqual(gmb_row[2], "1")
         self.assertEqual(gmb_row[4], 6.0)
 
+    def test_before_first_bus_vs_after_last_bus(self):
+        tt = {
+            "schedule": {
+                "saturday": {
+                    "first": "10:30",
+                    "last": "19:00",
+                    "periods": [{"start": "10:30", "end": "19:00", "min_hw": 30, "max_hw": 30}],
+                    "departures": [],
+                }
+            }
+        }
+        # Saturday 08:45 HKT -> before first bus (NOT after last bus!)
+        sat_morning = datetime(2027, 1, 2, 8, 45, tzinfo=HK_TZ)
+        info_morning = lookup_schedule_headway(tt, sat_morning)
+        self.assertTrue(info_morning["before_first_bus"])
+        self.assertFalse(info_morning["after_last_bus"])
+        self.assertEqual(info_morning["first_bus"], "10:30")
+
+        # Post-midnight 01:30 HKT -> after last bus
+        late_night = datetime(2027, 1, 2, 1, 30, tzinfo=HK_TZ)
+        info_night = lookup_schedule_headway(tt, late_night)
+        self.assertTrue(info_night["after_last_bus"])
+        self.assertFalse(info_night["before_first_bus"])
+
 
 if __name__ == "__main__":
     unittest.main()

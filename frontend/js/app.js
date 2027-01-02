@@ -240,7 +240,8 @@ window.addEventListener("hktg:load-transfer-bookmark", (e) => {
     _savedAlightStopId: l.alight_stop_id || "",
     _savedBoardStopId: l.board_stop_id || "",
     ride_min: l.ride_min || 10,
-    _rideTouched: true,
+    _rideTouched: l.operator !== "MTR" || Boolean(l.manual_ride),
+    _rideFromMemory: Boolean(l.manual_ride),
   }));
   state.transfer.selectedPairs = {};
   state.transfer.walkOverrides = {};

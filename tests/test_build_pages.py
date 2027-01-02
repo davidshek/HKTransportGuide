@@ -49,7 +49,7 @@ class TestBuildPages(unittest.TestCase):
             self.assertIn("./manifest.json", html)
 
             sw = (out_dir / "sw.js").read_text(encoding="utf-8")
-            self.assertIn("hktg-shell-v11", sw)
+            self.assertIn("hktg-shell-v12", sw)
             self.assertIn("./js/icons.js", sw)
             self.assertIn('url.pathname.includes("/static-data/")', sw)
             self.assertNotIn('fetch(event.request, { cache: "no-store" })', sw)
@@ -122,12 +122,37 @@ const mockManifest = {{
   operators: {{
     KMB: {{ file: "kmb.json", stops_count: 3, routes_count: 2 }},
     CTB: {{ file: "ctb.json", stops_count: 2, routes_count: 1 }},
-    MTR: {{ file: "", stops_count: 0, routes_count: 0 }},
-    GMB: {{ file: "", stops_count: 0, routes_count: 0 }},
+    MTR: {{ file: "mtr.json", stops_count: 3, routes_count: 1 }},
+    GMB: {{ file: "gmb.json", stops_count: 0, routes_count: 1 }},
     LRT: {{ file: "", stops_count: 0, routes_count: 0 }},
     MTR_BUS: {{ file: "", stops_count: 0, routes_count: 0 }},
   }},
-  timetables: {{ file: "" }},
+  timetables: {{ file: "timetables.json" }},
+}};
+const mockMtr = {{
+  stops: {{
+    PRE: ["太子站", "Prince Edward", 22.3245, 114.1683],
+    MEF: ["美孚站", "Mei Foo", 22.3375, 114.1376],
+    KWF: ["葵芳站", "Kwai Fong", 22.3569, 114.1279],
+  }},
+  routes: [
+    ["TWL:UT", "TWL", "UT", "1", "中環", "Central", "荃灣", "Tsuen Wan", {{ color: "#E2231A" }}, ["PRE", "MEF", "KWF"]],
+  ],
+}};
+const mockGmb = {{
+  stops: {{}},
+  routes: [
+    ["CATALOG:NT:88G", "88G", "1", "NT", "新界專線小巴", "NT GMB", "點擊載入詳細方向", "Tap to load", {{ region: "NT", hydrated: false }}, []],
+  ],
+}};
+const mockTimetables = {{
+  "KMB:X42C:I": {{
+    f: 12.1,
+    s: {{
+      saturday: {{ first: "10:30", last: "19:00", periods: [{{ start: "10:30", end: "19:00", min_hw: 30, max_hw: 30 }}], departures: [] }},
+      weekday: {{ first: "10:00", last: "22:15", periods: [{{ start: "10:00", end: "22:15", min_hw: 30, max_hw: 30 }}], departures: [] }},
+    }},
+  }},
 }};
 const mockKmb = {{
   stops: {{
@@ -138,6 +163,7 @@ const mockKmb = {{
   routes: [
     ["98:O:1", "98", "O", "1", "將軍澳工業邨", "TKO IE", "牛頭角站(循環線)", "NTK", {{}}, ["S_TKO", "S_KT", "S_TKO"]],
     ["619:O:1", "619", "O", "1", "順利", "Shun Lee", "中環", "Central", {{}}, ["S_KT", "S_CEN"]],
+    ["X42C:I:1", "X42C", "I", "1", "油塘", "Yau Tong", "長亨", "Cheung Hang", {{}}, ["S_KT", "S_CEN"]],
   ],
 }};
 const mockCtb = {{
@@ -156,6 +182,9 @@ globalThis.fetch = async (url) => {{
   if (u.includes("manifest.json")) body = mockManifest;
   else if (u.includes("kmb.json")) body = mockKmb;
   else if (u.includes("ctb.json")) body = mockCtb;
+  else if (u.includes("mtr.json")) body = mockMtr;
+  else if (u.includes("gmb.json")) body = mockGmb;
+  else if (u.includes("timetables.json")) body = mockTimetables;
   else if (u.includes("/kmb/stop-eta/S_TKO")) {{
     body = {{ data: [{{ route: "98", dir: "O", service_type: 1, seq: 1, eta_seq: 1, eta: isoPlus(12), dest_tc: "牛頭角站(循環線)", dest_en: "NTK" }}] }};
   }} else if (u.includes("/kmb/eta/S_TKO/98/1")) {{
@@ -165,8 +194,25 @@ globalThis.fetch = async (url) => {{
     ] }};
   }} else if (u.includes("/kmb/eta/S_KT/619/1")) {{
     body = {{ data: [{{ route: "619", dir: "O", service_type: 1, seq: 1, eta_seq: 1, eta: isoPlus(45), dest_tc: "中環", dest_en: "Central" }}] }};
+  }} else if (u.includes("/kmb/eta/S_KT/X42C/1")) {{
+    body = {{ data: [] }};
   }} else if (u.includes("/citybus/eta/CTB/C_KT/619")) {{
     body = {{ data: [{{ route: "619", dir: "I", eta_seq: 1, eta: isoPlus(8), dest_tc: "中環", dest_en: "Central" }}] }};
+  }} else if (u.includes("getSchedule.php")) {{
+    body = {{ status: 1, data: {{ "TWL-PRE": {{ UP: [{{ seq: "1", dest: "TSW", plat: "1", time: new Date(Date.now() + 3 * 60000).toISOString().slice(0, 19).replace("T", " "), ttnt: "3" }}] }} }} }};
+  }} else if (u.endsWith("/route/2008629")) {{
+    body = {{ data: [{{ route_id: 2008629, region: "NT", route_code: "88G", description_tc: "額外班次", description_en: "Supplementary", directions: [{{ route_seq: 1, orig_tc: "葵芳站", orig_en: "Kwai Fong Station", dest_tc: "藍澄灣", dest_en: "Rambler Crest" }}] }}] }};
+  }} else if (u.endsWith("/route-stop/2008629/1")) {{
+    body = {{ data: {{ route_stops: [
+      {{ stop_seq: 1, stop_id: 20016826, name_tc: "葵芳站", name_en: "Kwai Fong Station" }},
+      {{ stop_seq: 2, stop_id: 20016827, name_tc: "藍澄灣", name_en: "Rambler Crest" }},
+    ] }} }};
+  }} else if (u.endsWith("/stop/20016826")) {{
+    body = {{ data: {{ coordinates: {{ wgs84: {{ latitude: 22.3570, longitude: 114.1280 }} }} }} }};
+  }} else if (u.endsWith("/stop/20016827")) {{
+    body = {{ data: {{ coordinates: {{ wgs84: {{ latitude: 22.3420, longitude: 114.1080 }} }} }} }};
+  }} else if (u.endsWith("/eta/route-stop/2008629/1/1")) {{
+    body = {{ data: {{ stop_id: 20016826, enabled: true, eta: [{{ eta_seq: 1, diff: 16, timestamp: new Date(Date.now() + 16 * 60000).toISOString(), remarks_tc: "未開出", remarks_en: "Scheduled" }}] }} }};
   }}
   return {{ ok: true, status: 200, json: async () => body }};
 }};
@@ -188,6 +234,47 @@ globalThis.fetch = async (url) => {{
   const etas619 = b619.results[0].etas;
   if (etas619.length < 2 || etas619[0].eta_operator !== "CTB" || etas619[1].eta_operator !== "KMB") {{
     throw new Error("Joint 619 KMB+CTB merge failed: " + JSON.stringify(etas619));
+  }}
+  // Test GMB numeric route_id:route_seq auto-heal (2008629:1 missing from gmb.json)
+  const candGmb = await staticApi.transferCandidates([
+    {{ operator: "MTR", route_key: "TWL:UT", board_stop_id: "PRE" }},
+    {{ operator: "GMB", route_key: "2008629:1" }},
+  ]);
+  if (!candGmb.segments[0].candidates.length) {{
+    throw new Error("GMB 2008629:1 auto-heal transferCandidates failed: " + JSON.stringify(candGmb));
+  }}
+  // Test MTR calibrated station-distance ride_min auto-recalc & GMB live ETA after auto-heal
+  const evMtrGmb = await staticApi.transferEvaluate(
+    [
+      {{ operator: "MTR", route_key: "TWL:UT", board_stop_id: "PRE", alight_stop_id: "KWF", ride_min: 1, manual_ride: false }},
+      {{ operator: "GMB", route_key: "2008629:1", board_stop_id: "20016826", alight_stop_id: "20016827", ride_min: 8 }},
+    ],
+    [{{ walk_min: 2, walk_distance_m: 15 }}],
+    "before_boarding",
+    true
+  );
+  if (!evMtrGmb.journeys.length || evMtrGmb.journeys[0].legs[0].ride_min < 6 || !evMtrGmb.journeys[0].all_connected) {{
+    throw new Error("MTR distance recalc or GMB 2008629:1 ETA failed: " + JSON.stringify(evMtrGmb.journeys));
+  }}
+  // Test before_first_bus on Saturday 08:45 HKT (first bus 10:30)
+  const realDateNow = Date.now;
+  Date.now = () => Date.parse("2027-01-02T00:45:00Z");
+  try {{
+    const evEarly = await staticApi.transferEvaluate(
+      [
+        {{ operator: "KMB", route_key: "98:O:1", board_stop_id: "S_TKO", board_stop_seq: 1, alight_stop_id: "S_KT", ride_min: 15 }},
+        {{ operator: "KMB", route_key: "X42C:I:1", board_stop_id: "S_KT", alight_stop_id: "S_CEN", ride_min: 30 }},
+      ],
+      [{{ walk_min: 2, walk_distance_m: 50 }}],
+      "before_boarding",
+      true
+    );
+    const trEarly = evEarly.journeys[0]?.transfers?.[0];
+    if (!trEarly || trEarly.status !== "before_first_bus" || trEarly.first_bus !== "10:30") {{
+      throw new Error("Expected before_first_bus (10:30), got: " + JSON.stringify(trEarly));
+    }}
+  }} finally {{
+    Date.now = realDateNow;
   }}
   if (typeof print === "function") print("STATIC_ENGINE_RUNTIME_OK");
   else console.log("STATIC_ENGINE_RUNTIME_OK");

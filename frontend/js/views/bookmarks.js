@@ -334,12 +334,26 @@ async function renderGroupBookmarks(container, group, forceRefresh, { silent = f
     }
   }
 
+  const rideOverrides = (() => {
+    try {
+      return JSON.parse(localStorage.getItem("hktg_ride_overrides_v1") || "{}");
+    } catch {
+      return {};
+    }
+  })();
+
   const transferEvalMap = new Map();
   await Promise.all(
     transferItems.map(async (b) => {
       try {
+        const evalLegs = (b.payload.legs || []).map((l) => {
+          if (String(l.operator || "").toUpperCase() !== "MTR") return l;
+          const memKey = `MTR:${l.route_key}:${l.board_stop_id || "*"}->${l.alight_stop_id || ""}`;
+          const hasOverride = typeof rideOverrides[memKey] === "number";
+          return { ...l, manual_ride: Boolean(l.manual_ride || hasOverride) };
+        });
         const ev = await api.transferEvaluate(
-          b.payload.legs || [],
+          evalLegs,
           b.payload.transfers || [],
           b.payload.mode || "before_boarding",
           forceRefresh
@@ -472,34 +486,43 @@ function paintBookmarkRows(container, group, etaByKey, transferEvalMap) {
           const lastLeg = j0.legs?.[j0.legs.length - 1];
           const endIso = j0.final_alight_eta_iso || lastLeg?.board_eta_iso;
           const tr0 = j0.transfers?.[0];
+          const failSeg = (j0.transfers || []).find((x) =>
+            ["no_eta", "after_last_bus", "before_first_bus"].includes(x.status)
+          );
+          const displaySeg = j0.total_transfer_wait_min == null && failSeg ? failSeg : tr0;
           const statusCls =
-            tr0?.status === "smooth"
+            displaySeg?.status === "smooth"
               ? "smooth"
-              : tr0?.status === "tight"
+              : displaySeg?.status === "tight"
               ? "tight"
-              : tr0?.status === "no_eta" || tr0?.status === "after_last_bus"
+              : ["no_eta", "after_last_bus", "before_first_bus"].includes(displaySeg?.status)
               ? "bad"
               : "accent";
 
           subLine =
             firstIso && endIso
-              ? `${formatClock(firstIso)} → ${lastLeg?.estimated ? "~" : ""}${formatClock(endIso)}${tr0 ? ` · ${t(`status_${tr0.status}`)}` : ""}`
-              : tr0
-              ? t(`status_${tr0.status}`)
+              ? `${formatClock(firstIso)} → ${lastLeg?.estimated ? "~" : ""}${formatClock(endIso)}${displaySeg ? ` · ${t(`status_${displaySeg.status}`)}` : ""}`
+              : displaySeg
+              ? t(`status_${displaySeg.status}`)
               : t("no_eta");
 
           if (j0.total_transfer_wait_min !== null && j0.total_transfer_wait_min !== undefined) {
             rightBig = `<span class="bm-eta-big ${statusCls}">${esc(t("wait_short"))} ${j0.has_estimated ? "~" : ""}${j0.total_transfer_wait_min}${esc(t("min_short"))}</span>`;
+            rightSub = j0.total_journey_min != null ? t("total_journey", { m: j0.total_journey_min }) : "";
           } else {
-            rightBig = `<span class="bm-eta-big bad">${esc(tr0 ? t(`status_${tr0.status}`) : t("no_eta"))}</span>`;
+            rightBig = `<span class="bm-eta-big bad">${esc(displaySeg ? t(`status_${displaySeg.status}`) : t("no_eta"))}</span>`;
+            rightSub =
+              displaySeg?.status === "before_first_bus" && displaySeg.first_bus
+                ? t("first_bus_short", { t: displaySeg.first_bus })
+                : "";
           }
-          rightSub = j0.total_journey_min != null ? t("total_journey", { m: j0.total_journey_min }) : "";
         }
       }
 
+      const isLongChain = !isDirect && (p.legs || []).length >= 3;
       return `
         <div class="bm-row">
-          <div class="bm-row-main" data-open-transfer="${b.id}">
+          <div class="bm-row-main${isLongChain ? " bm-row-stacked" : ""}" data-open-transfer="${b.id}">
             <div class="bm-badges-mini">${legBadges}</div>
             <div class="bm-row-text">
               <div class="bm-row-title">${esc(titleLine)}</div>

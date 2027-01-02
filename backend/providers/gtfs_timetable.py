@@ -283,29 +283,33 @@ def sync_timetables(db: Database) -> int:
 
 
 def lookup_schedule_headway(timetable: Optional[Dict[str, Any]], dt_hk: datetime) -> Dict[str, Any]:
-    """Return official headway (minutes) and last-bus status for a given HK datetime."""
+    """Return official headway (minutes) and before-first / after-last bus status for a given HK datetime."""
     if not timetable:
-        return {"headway_min": None, "after_last_bus": False, "last_bus": None, "first_bus": None}
+        return {"headway_min": None, "after_last_bus": False, "before_first_bus": False, "last_bus": None, "first_bus": None}
 
     sched = timetable.get("schedule") or {}
     wd = dt_hk.weekday()  # 0=Mon..5=Sat,6=Sun
     day_key = "holiday" if wd == 6 else ("saturday" if wd == 5 else "weekday")
     day = sched.get(day_key) or sched.get("weekday")
     if not day:
-        return {"headway_min": None, "after_last_bus": False, "last_bus": None, "first_bus": None}
+        return {"headway_min": None, "after_last_bus": False, "before_first_bus": False, "last_bus": None, "first_bus": None}
 
     cur_min = dt_hk.hour * 60 + dt_hk.minute
     first_m = _hhmm_to_min(day.get("first") or "")
     last_m = _hhmm_to_min(day.get("last") or "")
 
-    # Handle post-midnight arrival: either still inside overnight service (last >= 24:00) or after last bus / before first bus
+    # Distinguish post-midnight after-last-bus (00:00-04:59) from morning before-first-bus (>= 05:00)
     adj_cur = cur_min
     after_last = False
+    before_first = False
     if first_m is not None and cur_min < first_m:
         if last_m is not None and last_m >= 1440 and (cur_min + 1440) <= last_m + 15:
             adj_cur = cur_min + 1440
         elif cur_min < first_m - 15:
-            after_last = True
+            if cur_min < 300:
+                after_last = True
+            else:
+                before_first = True
     elif last_m is not None and cur_min > (last_m + 15):
         after_last = True
 
@@ -318,7 +322,7 @@ def lookup_schedule_headway(timetable: Optional[Dict[str, Any]], dt_hk: datetime
             break
 
     # If between periods or slightly outside, infer from fixed departures or nearest period
-    if matched_hw is None and not after_last:
+    if matched_hw is None and not after_last and not before_first:
         deps = [_hhmm_to_min(x) for x in (day.get("departures") or [])]
         deps = [d for d in deps if d is not None]
         if len(deps) >= 2:
@@ -332,6 +336,7 @@ def lookup_schedule_headway(timetable: Optional[Dict[str, Any]], dt_hk: datetime
     return {
         "headway_min": matched_hw,
         "after_last_bus": after_last,
+        "before_first_bus": before_first,
         "first_bus": day.get("first"),
         "last_bus": day.get("last"),
         "day_type": day_key,

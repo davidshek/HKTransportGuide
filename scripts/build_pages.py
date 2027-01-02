@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import time
 from typing import Any, Dict, List
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -68,29 +69,40 @@ def sync_all_operators(db: Database, max_workers: int = 12) -> None:
     logger.info("Fetching CTB stop coordinates for %d unique stops...", len(all_ctb_sids))
     ctb.ensure_stops_metadata(db, sorted(all_ctb_sids), max_workers=max_workers)
 
-    # Full GMB route hydration & stop coords in parallel
-    conn = db.connect()
-    try:
-        gmb_placeholders = conn.execute(
-            "SELECT route_code, service_type FROM routes WHERE operator = 'GMB' AND route_key LIKE 'CATALOG:%'"
-        ).fetchall()
-    finally:
-        conn.close()
-
-    logger.info("Hydrating %d GMB routes...", len(gmb_placeholders))
+    # Full GMB route hydration & stop coords with rate-limit-safe concurrency & retries
+    gmb_workers = max(1, min(max_workers, 6))
 
     def _gmb_one(row):
         try:
             gmb.hydrate_route_code(db, row["service_type"], row["route_code"], fetch_coords=False)
+            return True
         except Exception:
-            pass
+            return False
 
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        list(pool.map(_gmb_one, gmb_placeholders))
+    for attempt in range(1, 4):
+        conn = db.connect()
+        try:
+            gmb_placeholders = conn.execute(
+                "SELECT route_code, service_type FROM routes WHERE operator = 'GMB' AND route_key LIKE 'CATALOG:%'"
+            ).fetchall()
+        finally:
+            conn.close()
+        if not gmb_placeholders:
+            break
+        logger.info("Hydrating %d GMB routes (pass %d/3, workers=%d)...", len(gmb_placeholders), attempt, gmb_workers)
+        with ThreadPoolExecutor(max_workers=gmb_workers) as pool:
+            list(pool.map(_gmb_one, gmb_placeholders))
+        if attempt < 3:
+            time.sleep(2.0)
 
-    missing_gmb = db.get_missing_coord_stop_ids("GMB", limit=20000)
-    logger.info("Fetching GMB wgs84 coordinates for %d unique stops...", len(missing_gmb))
-    gmb.ensure_stops_coords(db, missing_gmb, max_workers=max_workers)
+    for coord_pass in range(1, 3):
+        missing_gmb = db.get_missing_coord_stop_ids("GMB", limit=20000)
+        if not missing_gmb:
+            break
+        logger.info("Fetching GMB wgs84 coordinates for %d unique stops (pass %d/2)...", len(missing_gmb), coord_pass)
+        gmb.ensure_stops_coords(db, missing_gmb, max_workers=gmb_workers)
+        if coord_pass < 2:
+            time.sleep(1.5)
 
     # Retry KMB route-stop after CTB/GMB cooldown if KMB CloudFront rate-limited the initial burst
     if db.count_operator_records("KMB")["route_stops"] == 0:

@@ -356,6 +356,91 @@ class TestTransferEngine(unittest.TestCase):
         self.assertEqual([e["eta_operator"] for e in merged], ["CTB", "CTB", "KMB"])
         self.assertTrue(all(e["joint_operated"] for e in merged))
 
+    def test_mtr_4tier_distance_model_and_before_first_bus_status(self):
+        from backend.geo import estimate_segmented_ride_minutes
+
+        # Urban dense MTR hops (12 stops ~1km each -> ~25-27m) vs long express hop (2 stops 10km -> ~8m)
+        urban_mtr = [{"lat": 22.30 + i * 0.009, "lng": 114.17} for i in range(13)]
+        t_urban_mtr = estimate_segmented_ride_minutes(urban_mtr, "MTR")
+        self.assertGreaterEqual(t_urban_mtr, 24)
+        self.assertLessEqual(t_urban_mtr, 30)
+
+        express_mtr = [{"lat": 22.285, "lng": 114.158}, {"lat": 22.375, "lng": 114.158}]
+        t_express_mtr = estimate_segmented_ride_minutes(express_mtr, "MTR")
+        self.assertGreaterEqual(t_express_mtr, 7)
+        self.assertLessEqual(t_express_mtr, 10)
+
+        # before_first_bus status on Saturday 08:45 when first bus is 10:30
+        sat_ref = datetime(2027, 1, 2, 8, 45, tzinfo=HK_TZ)
+        legs = [
+            {"operator": "KMB", "route_key": "98:O:1", "board_stop_id": "A", "alight_stop_id": "B", "ride_min": 15},
+            {"operator": "KMB", "route_key": "X42C:I:1", "board_stop_id": "B", "alight_stop_id": "C", "ride_min": 30},
+        ]
+        tt_x42c = {
+            "schedule": {
+                "saturday": {
+                    "first": "10:30",
+                    "last": "19:00",
+                    "periods": [{"start": "10:30", "end": "19:00", "min_hw": 30, "max_hw": 30}],
+                    "departures": [],
+                }
+            }
+        }
+        leg0_eta = {
+            "operator": "KMB",
+            "route_code": "98",
+            "route_key": "98:O:1",
+            "stop_id": "A",
+            "eta_iso": (sat_ref + timedelta(minutes=5)).isoformat(),
+            "eta_min": 5,
+            "platform": None,
+            "remark_tc": "",
+            "remark_en": "",
+        }
+        res = compute_cascading_journeys(
+            legs,
+            transfers=[{"walk_min": 2, "walk_distance_m": 40}],
+            leg_etas=[[leg0_eta], []],
+            mode="before_boarding",
+            ref_now=sat_ref,
+            leg_timetables=[None, tt_x42c],
+        )
+        tr0 = res["journeys"][0]["transfers"][0]
+        self.assertEqual(tr0["status"], "before_first_bus")
+        self.assertEqual(tr0["first_bus"], "10:30")
+
+    def test_gmb_hydrate_route_by_id_recovers_missing_route(self):
+        from unittest.mock import patch
+        from backend.providers import gmb
+
+        self.db.upsert_routes([("GMB", "CATALOG:NT:88G", "88G", "1", "NT", "新界專線小巴", "NT GMB", "點擊", "Tap", '{"region":"NT","hydrated":false}')])
+
+        def fake_get_json(url, **kwargs):
+            if url.endswith("/route/2008629"):
+                return {
+                    "data": [
+                        {
+                            "route_id": 2008629,
+                            "region": "NT",
+                            "route_code": "88G",
+                            "description_tc": "額外班次",
+                            "description_en": "Supplementary",
+                            "directions": [{"route_seq": 1, "orig_tc": "葵芳站", "orig_en": "Kwai Fong", "dest_tc": "藍澄灣", "dest_en": "Rambler Crest"}],
+                        }
+                    ]
+                }
+            if url.endswith("/route-stop/2008629/1"):
+                return {"data": {"route_stops": [{"stop_seq": 1, "stop_id": 20016826, "name_tc": "葵芳站", "name_en": "Kwai Fong"}]}}
+            return {"data": {}}
+
+        with patch("backend.providers.gmb.get_json", side_effect=fake_get_json):
+            hydrated = gmb.hydrate_route_by_id(self.db, 2008629, fetch_coords=False)
+
+        self.assertEqual(len(hydrated), 1)
+        self.assertEqual(hydrated[0]["route_key"], "2008629:1")
+        self.assertIsNone(self.db.get_route("GMB", "CATALOG:NT:88G"))
+        self.assertEqual(len(self.db.get_route_stops("GMB", "2008629:1")), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
